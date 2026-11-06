@@ -36,6 +36,9 @@ defmodule Xenia.MixProject do
       {:surface, "~> 0.12", only: :test},
       {:esbuild, "~> 0.10", only: :dev, runtime: false},
       {:ex_doc, "~> 0.38", only: :dev, runtime: false},
+      # Typed contracts (Xenia.Contract, experimental) cast with Ecto, when the
+      # app has it; apps without Ecto never call it.
+      {:ecto, "~> 3.12", optional: true},
       {:phoenix, "~> 1.8"},
       {:phoenix_live_view, "~> 1.2"},
       # Xenia.Component encodes props as JSON at render time. Phoenix and

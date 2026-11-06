@@ -1,0 +1,164 @@
+defmodule Xenia.Contract do
+  @moduledoc false
+  # Experimental (0.3.0, typed contracts, step 1). Not public API yet.
+  # A keyword list of Ecto types, or an Ecto schema with the fields listed
+  # in `only:` (schema fields reach JavaScript only when selected).
+
+  # Ecto is optional: an app without it compiles this, and never calls it.
+  @compile {:no_warn_undefined, [Ecto.Changeset, Ecto.ParameterizedType, Ecto.Type, Decimal]}
+
+  # JavaScript numbers are exact only up to ±(2^53 - 1): larger integers are
+  # refused both ways (decided 2026-11-06).
+  @max_safe_integer 9_007_199_254_740_991
+
+  defstruct [:types, :data, required: [], normalize: nil]
+
+  @doc """
+  Builds a contract from a keyword list of Ecto types, or from an Ecto schema
+  and the fields that cross to JavaScript (`only:`).
+
+  Options: `only:` (required for a schema), `required:` (fields that must be
+  present when casting), and `normalize:` (a function that reshapes the
+  incoming params before they're cast).
+
+      iex> contract = Xenia.Contract.new(day: :date, room: {:enum, [:single, :double]})
+      iex> Xenia.Contract.types(contract).day
+      :date
+  """
+  def new(fields_or_schema, opts \\ [])
+
+  def new(fields, opts) when is_list(fields) do
+    ensure_ecto!()
+    build(Map.new(fields, fn {name, type} -> {name, type(type)} end), %{}, opts)
+  end
+
+  def new(schema, opts) when is_atom(schema) do
+    ensure_ecto!()
+
+    only =
+      Keyword.get(opts, :only) ||
+        raise ArgumentError,
+              "list the fields of #{inspect(schema)} that cross to JavaScript, e.g. only: [:day]"
+
+    known = schema.__schema__(:fields)
+
+    types =
+      Map.new(only, fn field ->
+        field in known || raise ArgumentError, "#{inspect(schema)} has no field #{inspect(field)}"
+        {field, schema.__schema__(:type, field)}
+      end)
+
+    build(types, struct(schema), opts)
+  end
+
+  defp build(types, data, opts) do
+    %__MODULE__{
+      types: types,
+      data: data,
+      required: Keyword.get(opts, :required, []),
+      normalize: Keyword.get(opts, :normalize)
+    }
+  end
+
+  # {:enum, values} is Ecto.Enum: unknown values are errors, no atom is created.
+  defp type({:enum, values}), do: Ecto.ParameterizedType.init(Ecto.Enum, values: values)
+  defp type({:array, type}), do: {:array, type(type)}
+  defp type(type), do: type
+
+  @doc """
+  The contract's fields and their Ecto types.
+
+      iex> Xenia.Contract.new(day: :date, guests: :integer) |> Xenia.Contract.types()
+      %{day: :date, guests: :integer}
+  """
+  def types(%__MODULE__{types: types}), do: types
+
+  @doc """
+  Casts a payload from JavaScript (string keys, JSON values) to the declared
+  types. Unknown keys are ignored. Returns `{:ok, map}` with atom keys, or
+  `{:error, [{field, message}]}`.
+
+      iex> contract = Xenia.Contract.new(day: :date, guests: :integer)
+      iex> Xenia.Contract.cast(contract, %{"day" => "2026-11-07", "guests" => "2"})
+      {:ok, %{day: ~D[2026-11-07], guests: 2}}
+      iex> Xenia.Contract.cast(contract, %{"guests" => "many"})
+      {:error, [guests: "is invalid"]}
+  """
+  def cast(%__MODULE__{} = contract, params) when is_map(params) do
+    params = if contract.normalize, do: contract.normalize.(params), else: params
+    fields = Map.keys(contract.types)
+
+    {contract.data, contract.types}
+    |> Ecto.Changeset.cast(params, fields)
+    |> Ecto.Changeset.validate_required(contract.required)
+    |> validate_safe_integers(contract.types)
+    |> Ecto.Changeset.apply_action(:cast)
+    |> case do
+      {:ok, data} -> {:ok, Map.take(data, fields)}
+      {:error, changeset} -> {:error, for({f, {msg, _}} <- changeset.errors, do: {f, msg})}
+    end
+  end
+
+  defp validate_safe_integers(changeset, types) do
+    for {field, :integer} <- types, reduce: changeset do
+      changeset ->
+        Ecto.Changeset.validate_number(changeset, field,
+          greater_than_or_equal_to: -@max_safe_integer,
+          less_than_or_equal_to: @max_safe_integer,
+          message: "is beyond JavaScript's safe integers"
+        )
+    end
+  end
+
+  @doc """
+  Dumps Elixir values to JSON-safe values with string keys, for props:
+  dates and times become ISO 8601 strings, decimals strings, enums strings.
+  Raises `ArgumentError` on a value that doesn't fit its type, or on an
+  integer beyond ±(2^53 - 1).
+
+      iex> contract = Xenia.Contract.new(day: :date, room: {:enum, [:single, :double]})
+      iex> Xenia.Contract.dump(contract, %{day: ~D[2026-11-07], room: :double})
+      %{"day" => "2026-11-07", "room" => "double"}
+  """
+  def dump(%__MODULE__{types: types}, value) when is_map(value) do
+    for {field, type} <- types, into: %{} do
+      {Atom.to_string(field), dump_value(type, Map.get(value, field), field)}
+    end
+  end
+
+  defp dump_value(_type, nil, _field), do: nil
+
+  defp dump_value({:array, type}, list, field) when is_list(list),
+    do: Enum.map(list, &dump_value(type, &1, field))
+
+  defp dump_value(:integer, n, field) when is_integer(n) and abs(n) > @max_safe_integer,
+    do: raise(ArgumentError, "#{field}: #{n} is beyond JavaScript's safe integers (±2^53 - 1)")
+
+  defp dump_value(:decimal, value, field) do
+    case Ecto.Type.cast(:decimal, value) do
+      {:ok, decimal} -> Decimal.to_string(decimal, :normal)
+      :error -> invalid!(field, :decimal, value)
+    end
+  end
+
+  defp dump_value(type, value, field) do
+    case Ecto.Type.dump(type, value) do
+      {:ok, dumped} -> to_json(dumped)
+      :error -> invalid!(field, type, value)
+    end
+  end
+
+  defp to_json(%Date{} = date), do: Date.to_iso8601(date)
+  defp to_json(%Time{} = time), do: Time.to_iso8601(time)
+  defp to_json(%NaiveDateTime{} = datetime), do: NaiveDateTime.to_iso8601(datetime)
+  defp to_json(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
+  defp to_json(value), do: value
+
+  defp invalid!(field, type, value),
+    do: raise(ArgumentError, "#{field}: #{inspect(value)} is not a valid #{inspect(type)}")
+
+  defp ensure_ecto! do
+    Code.ensure_loaded?(Ecto.Changeset) ||
+      raise ArgumentError, ~s|Xenia.Contract needs Ecto: add {:ecto, "~> 3.12"} to your deps|
+  end
+end
