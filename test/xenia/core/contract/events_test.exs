@@ -87,7 +87,11 @@ defmodule Xenia.Contract.EventsTest do
       "room" => "double"
     })
 
-    assert state(view) =~ "{%{day: ~D[2026-11-07], guests: 2, room: :double}, 0}"
+    # Each field on its own: a map's printed key order isn't guaranteed.
+    html = state(view)
+    assert html =~ "day: ~D[2026-11-07]"
+    assert html =~ "guests: 2"
+    assert html =~ "room: :double"
   end
 
   test "an invalid payload is logged and refused: the function isn't called" do

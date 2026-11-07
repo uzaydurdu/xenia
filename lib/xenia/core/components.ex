@@ -40,6 +40,10 @@ defmodule Xenia.Components do
     * Components normally require `id`. Declarations with `form_value: :prop`
       also accept `field={@form[:name]}`, using the field's id by default.
 
+    * With `contract:` (experimental), the props a contract declares are
+      dumped to JSON-safe values, and the tag renders the contract's
+      description for JavaScript.
+
     * Every component supports global HTML attributes, `shortcuts`,
       `on_crash`, and the `<:loading>` and `<:error>` slots (see
       `Xenia.Component`).
@@ -64,10 +68,11 @@ defmodule Xenia.Components do
     :on_crash,
     :lazy,
     :loading,
-    :error
+    :error,
+    :xenia_contract
   ]
 
-  @component_options [:adapter, :form_value, :doc]
+  @component_options [:adapter, :form_value, :contract, :doc]
 
   @identifier_pattern ~r/^[a-z][a-z0-9_]*$/
 
@@ -110,6 +115,9 @@ defmodule Xenia.Components do
       co-located adapter's `".Name"`, defined in this module (see
       `Xenia.Component.colocated/1`).
     * `:form_value` - optional declared prop name used as a Phoenix form value.
+    * `:contract` - optional, experimental: a contract whose props it
+      declares are dumped to JSON-safe values, and whose description the
+      tag renders for JavaScript. Built once, when the module compiles.
     * `:doc` - optional documentation string.
 
   ## Supported declarations
@@ -204,6 +212,18 @@ defmodule Xenia.Components do
         end
       end
 
+    # A contract is built once, when the module compiles: the attribute below
+    # is read when the generated function is defined, so each component in a
+    # module gets its own (like @doc).
+    {contract_attr, contract_value} =
+      case Keyword.fetch(opts, :contract) do
+        {:ok, contract} ->
+          {quote(do: @xenia_contract(unquote(contract))), quote(do: @xenia_contract)}
+
+        :error ->
+          {nil, nil}
+      end
+
     # Generate a Phoenix attr for each declared adapter event.
     event_attrs =
       for {event, attr_name} <- event_bindings do
@@ -234,6 +254,7 @@ defmodule Xenia.Components do
             shortcuts={@shortcuts}
             on_crash={@on_crash}
             lazy={@lazy}
+            contract={@xenia_contract}
             {@rest}
           >
             <:loading :for={slot <- @loading}>{render_slot(slot)}</:loading>
@@ -252,6 +273,7 @@ defmodule Xenia.Components do
             shortcuts={@shortcuts}
             on_crash={@on_crash}
             lazy={@lazy}
+            contract={@xenia_contract}
             {@rest}
           >
             <:loading :for={slot <- @loading}>{render_slot(slot)}</:loading>
@@ -310,6 +332,7 @@ defmodule Xenia.Components do
             |> Phoenix.Component.assign(:xenia_adapter, unquote(adapter))
             |> Phoenix.Component.assign(:xenia_props, props)
             |> Phoenix.Component.assign(:xenia_events, events)
+            |> Phoenix.Component.assign(:xenia_contract, unquote(contract_value))
 
           # Delegate DOM rendering to the existing M3 component.
           unquote(template_ast)
@@ -348,6 +371,8 @@ defmodule Xenia.Components do
 
       slot(:loading, doc: "Shown until the island's first mount finishes")
       slot(:error, doc: "Shown if the adapter throws; data-xenia-retry starts it again")
+
+      unquote(contract_attr)
 
       # Documentation belongs immediately before the function.
       unquote(doc_ast)

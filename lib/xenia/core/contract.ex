@@ -148,6 +148,45 @@ defmodule Xenia.Contract do
     end
   end
 
+  @doc """
+  Describes the contract for JavaScript: each field's type, enum values
+  and whether it's required. JSON-safe; rendered as `data-xenia-contract`.
+
+      iex> contract = Xenia.Contract.new([day: :date, room: {:enum, [:single, :double]}], required: [:day])
+      iex> Xenia.Contract.metadata(contract)
+      %{
+        "day" => %{"type" => "date", "required" => true},
+        "room" => %{"type" => "enum", "values" => ["single", "double"]}
+      }
+  """
+  def metadata(%__MODULE__{types: types, required: required}) do
+    for {field, type} <- types, into: %{} do
+      description = describe(type)
+
+      description =
+        if field in required, do: Map.put(description, "required", true), else: description
+
+      {Atom.to_string(field), description}
+    end
+  end
+
+  defp describe({:array, type}), do: %{"type" => "array", "of" => describe(type)}
+
+  defp describe({:parameterized, {Ecto.Enum, %{mappings: mappings}}}),
+    do: %{"type" => "enum", "values" => Keyword.values(mappings)}
+
+  defp describe(:id), do: %{"type" => "integer"}
+  defp describe(:binary_id), do: %{"type" => "string"}
+
+  defp describe(type) when is_atom(type) do
+    if Ecto.Type.primitive?(type),
+      do: %{"type" => Atom.to_string(type)},
+      # A custom Ecto type (a module): JavaScript gets its dumped value as it is.
+      else: %{"type" => "custom"}
+  end
+
+  defp describe(_type), do: %{"type" => "custom"}
+
   defp to_json(%Date{} = date), do: Date.to_iso8601(date)
   defp to_json(%Time{} = time), do: Time.to_iso8601(time)
   defp to_json(%NaiveDateTime{} = datetime), do: NaiveDateTime.to_iso8601(datetime)

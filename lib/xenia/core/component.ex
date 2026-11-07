@@ -142,6 +142,11 @@ defmodule Xenia.Component do
     doc: ~s|"visible": mount when the island scrolls into view. nil mounts at once.|
   )
 
+  attr(:contract, :any,
+    default: nil,
+    doc: "A Xenia.Contract (experimental): its props are dumped to JSON-safe values"
+  )
+
   attr(:rest, :global, doc: "Additional HTML attributes not managed by Xenia")
 
   slot(:loading, doc: "Shown until the island's first mount finishes")
@@ -178,7 +183,11 @@ defmodule Xenia.Component do
       assign(assigns,
         id: id,
         bindings: %{"#{prefix}hook" => assigns.adapter, "#{prefix}update" => "ignore"},
-        props_json: encode!(assigns.props, "props", id),
+        props_json: encode!(contract_props(assigns.props, assigns.contract, id), "props", id),
+        contract_json:
+          if(assigns.contract,
+            do: encode!(Xenia.Contract.metadata(assigns.contract), "contract", id)
+          ),
         events_json: encode!(assigns.events, "events", id),
         shortcuts_json: if(shortcuts != %{}, do: encode!(shortcuts, "shortcuts", id)),
         # Where ctx.call pushes from, when the page binds any event (see below).
@@ -194,6 +203,7 @@ defmodule Xenia.Component do
       {@bindings}
       data-xenia-adapter={@adapter}
       data-xenia-props={@props_json}
+      data-xenia-contract={@contract_json}
       data-xenia-events={@events_json}
       data-xenia-shortcuts={@shortcuts_json}
       data-xenia-crash={@on_crash}
@@ -410,6 +420,38 @@ defmodule Xenia.Component do
     raise ArgumentError,
           "[Xenia] #{attribute} for component #{inspect(id)} " <>
             "must be a map, got: #{inspect(value)}"
+  end
+
+  # With a contract, the props it declares are dumped to JSON-safe values
+  # (dates to ISO 8601, enums to strings, ...); other props pass as they are.
+  # Only the props given are dumped: an absent optional prop stays absent.
+  defp contract_props(props, nil, _id), do: props
+
+  defp contract_props(props, contract, id) do
+    # The contract's props, found by atom or string key.
+    given =
+      for field <- Map.keys(Xenia.Contract.types(contract)),
+          key <- [field, Atom.to_string(field)],
+          Map.has_key?(props, key),
+          into: %{},
+          do: {field, Map.fetch!(props, key)}
+
+    names = Enum.map(Map.keys(given), &Atom.to_string/1)
+
+    dumped =
+      try do
+        Xenia.Contract.dump(contract, given)
+      rescue
+        error in ArgumentError ->
+          reraise ArgumentError,
+                  "Xenia component #{inspect(id)}: #{Exception.message(error)}",
+                  __STACKTRACE__
+      end
+
+    # Replace them (under either key) with their dumped values.
+    props
+    |> Map.drop(Map.keys(given) ++ names)
+    |> Map.merge(Map.take(dumped, names))
   end
 
   # Encodes a value as JSON, with the component id in errors.

@@ -44,9 +44,11 @@ defmodule Xenia.ContractTest do
   end
 
   test "an unknown enum value is an error, and creates no atom" do
-    before = :erlang.system_info(:atom_count)
     assert {:error, [room: "is invalid"]} = Contract.cast(@contract, %{"room" => "penthouse_qz7"})
-    assert :erlang.system_info(:atom_count) == before
+
+    # Had the cast created the atom, it would exist now. (Counting all atoms
+    # isn't reliable: other tests run at the same time.)
+    assert_raise ArgumentError, fn -> String.to_existing_atom("penthouse_qz7") end
   end
 
   test "required: reports a missing field" do
