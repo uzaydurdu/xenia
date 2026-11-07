@@ -99,6 +99,25 @@ defmodule Xenia.Contract do
     end
   end
 
+  @doc """
+  The keys of a payload the contract doesn't declare, after `normalize:`.
+  `cast/2` ignores them; `typed_event` logs them at debug level.
+
+      iex> contract = Xenia.Contract.new(guests: :integer)
+      iex> Xenia.Contract.unknown_fields(contract, %{"guests" => "2", "gusts" => "3"})
+      ["gusts"]
+  """
+  def unknown_fields(%__MODULE__{} = contract, params) when is_map(params) do
+    params = if contract.normalize, do: contract.normalize.(params), else: params
+    names = for field <- Map.keys(contract.types), do: Atom.to_string(field)
+
+    params
+    |> Map.keys()
+    |> Enum.map(&to_string/1)
+    |> Enum.reject(&(&1 in names))
+    |> Enum.sort()
+  end
+
   defp validate_safe_integers(changeset, types) do
     for {field, :integer} <- types, reduce: changeset do
       changeset ->
@@ -113,8 +132,9 @@ defmodule Xenia.Contract do
   @doc """
   Dumps Elixir values to JSON-safe values with string keys, for props:
   dates and times become ISO 8601 strings, decimals strings, enums strings.
-  Raises `ArgumentError` on a value that doesn't fit its type, or on an
-  integer beyond ±(2^53 - 1).
+  A value is cast first, so the string a form submitted (`"4"`) dumps like
+  the value it stands for. Raises `ArgumentError` on a value that doesn't
+  fit its type, or on an integer beyond ±(2^53 - 1).
 
       iex> contract = Xenia.Contract.new(day: :date, room: {:enum, [:single, :double]})
       iex> Xenia.Contract.dump(contract, %{day: ~D[2026-11-07], room: :double})
@@ -131,22 +151,36 @@ defmodule Xenia.Contract do
   defp dump_value({:array, type}, list, field) when is_list(list),
     do: Enum.map(list, &dump_value(type, &1, field))
 
-  defp dump_value(:integer, n, field) when is_integer(n) and abs(n) > @max_safe_integer,
+  # Cast first: a form field's value comes back from phx-change as the
+  # submitted string ("4"), not the Elixir value.
+  defp dump_value(type, value, field) do
+    case Ecto.Type.cast(type, value) do
+      {:ok, cast} -> json_value(type, cast, field)
+      _error -> invalid!(field, type, value)
+    end
+  end
+
+  defp json_value(:integer, n, field) when abs(n) > @max_safe_integer,
     do: raise(ArgumentError, "#{field}: #{n} is beyond JavaScript's safe integers (±2^53 - 1)")
 
-  defp dump_value(:decimal, value, field) do
-    case Ecto.Type.cast(:decimal, value) do
-      {:ok, decimal} -> Decimal.to_string(decimal, :normal)
-      :error -> invalid!(field, :decimal, value)
+  defp json_value(:decimal, decimal, _field), do: Decimal.to_string(decimal, :normal)
+
+  defp json_value(type, value, field) do
+    case dump_json(type, value) do
+      {:ok, dumped} -> to_json(dumped)
+      _error -> invalid!(field, type, value)
     end
   end
 
-  defp dump_value(type, value, field) do
-    case Ecto.Type.dump(type, value) do
-      {:ok, dumped} -> to_json(dumped)
-      :error -> invalid!(field, type, value)
-    end
+  # A custom type (a module) becomes what Ecto stores in a JSON column:
+  # Ecto.UUID its string, not the 16 bytes the database gets.
+  defp dump_json(type, value) when is_atom(type) do
+    if Ecto.Type.primitive?(type),
+      do: Ecto.Type.dump(type, value),
+      else: Ecto.Type.embedded_dump(type, value, :json)
   end
+
+  defp dump_json(type, value), do: Ecto.Type.dump(type, value)
 
   @doc """
   Describes the contract for JavaScript: each field's type, enum values

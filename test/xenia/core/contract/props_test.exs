@@ -26,6 +26,13 @@ defmodule Xenia.Contract.PropsTest.Islands do
     event :change
   end
 
+  component :stars,
+    adapter: "Stars",
+    form_value: :rating,
+    contract: Xenia.Contract.new(rating: :integer) do
+    prop :rating, :integer
+  end
+
   component :schema_card,
     adapter: "SchemaCard",
     contract: Xenia.Contract.new(Xenia.Contract.PropsTest.Booking, only: [:day, :room]) do
@@ -148,5 +155,13 @@ defmodule Xenia.Contract.PropsTest do
              "days" => %{"type" => "array", "of" => %{"type" => "date"}},
              "money" => %{"type" => "custom"}
            }
+  end
+
+  test "a typed form field: the string phx-change sends back is dumped as its value" do
+    # After a phx-change, the form holds the submitted param, "4", not 4.
+    form = Phoenix.Component.to_form(%{"rating" => "4"}, as: :review)
+    stars = render_component(&Islands.stars/1, field: form[:rating]) |> find("review_rating")
+
+    assert json(stars, "data-xenia-props") == %{"rating" => 4}
   end
 end

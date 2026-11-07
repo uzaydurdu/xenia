@@ -104,6 +104,23 @@ defmodule Xenia.Contract.EventsTest do
     assert log =~
              ~s|Xenia.Contract.EventsTest.BookingLive refused an invalid "booking_changed" payload: | <>
                "day can't be blank, room is invalid"
+
+    # A reply, so an adapter's ctx.call rejects with the reasons.
+    assert_reply(view, %{xenia_refused: %{"day" => "can't be blank", "room" => "is invalid"}})
+  end
+
+  test "fields the contract doesn't declare are logged at debug level; the rest goes through" do
+    {:ok, view, _html} = live_isolated(build_conn(), BookingLive)
+
+    log =
+      capture_log([level: :debug], fn ->
+        render_hook(view, "guests_asked", %{"guests" => "5", "gusts" => "1"})
+      end)
+
+    assert_reply(view, %{rooms_needed: 3})
+
+    assert log =~
+             ~s|BookingLive ignored fields the "guests_asked" contract doesn't declare: gusts|
   end
 
   test "a typed function can reply, for an adapter's ctx.call" do

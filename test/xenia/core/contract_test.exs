@@ -123,4 +123,48 @@ defmodule Xenia.ContractTest do
     assert Contract.dump(contract, value) ==
              %{"days" => ["2026-11-07", "2026-11-08"], "at" => "2026-11-07T10:00:00Z"}
   end
+
+  test "dump casts first: the strings a form submits dump like their values" do
+    contract =
+      Contract.new(
+        guests: :integer,
+        day: :date,
+        room: {:enum, [:single, :double]},
+        ids: {:array, :integer}
+      )
+
+    assert Contract.dump(contract, %{
+             guests: "4",
+             day: "2026-11-07",
+             room: "double",
+             ids: ["1", 2]
+           }) ==
+             %{"guests" => 4, "day" => "2026-11-07", "room" => "double", "ids" => [1, 2]}
+
+    assert_raise ArgumentError, ~r/guests: "many" is not a valid :integer/, fn ->
+      Contract.dump(contract, %{guests: "many"})
+    end
+  end
+
+  test "a custom type dumps to its JSON form: Ecto.UUID's string, not its 16 bytes" do
+    uuid = "6b0b5f8e-2c1d-4a8e-9f3a-1d2c3b4a5f6e"
+    dumped = Contract.dump(Contract.new(id: Ecto.UUID), %{id: uuid})
+
+    assert dumped == %{"id" => uuid}
+    assert Jason.encode!(dumped) == ~s|{"id":"#{uuid}"}|
+  end
+
+  test "unknown_fields lists the keys cast ignores, after normalize" do
+    rename = fn params ->
+      Map.new(params, fn
+        {"date", v} -> {"day", v}
+        kv -> kv
+      end)
+    end
+
+    contract = Contract.new([day: :date], normalize: rename)
+
+    assert Contract.unknown_fields(contract, %{"date" => "2026-11-07", "gusts" => 2}) == ["gusts"]
+    assert Contract.unknown_fields(Contract.new(day: :date), %{day: "2026-11-07"}) == []
+  end
 end

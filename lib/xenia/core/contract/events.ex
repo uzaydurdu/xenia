@@ -15,7 +15,21 @@ defmodule Xenia.Contract.Events do
     quote do
       @impl true
       def handle_event(unquote(name), params, socket) do
-        case Xenia.Contract.cast(unquote(contract), params) do
+        contract = unquote(contract)
+
+        # cast/2 ignores them; a typo ("gusts") would otherwise go unnoticed.
+        case Xenia.Contract.unknown_fields(contract, params) do
+          [] ->
+            :ok
+
+          fields ->
+            Logger.debug(
+              "[Xenia] #{inspect(__MODULE__)} ignored fields the \"#{unquote(name)}\" contract " <>
+                "doesn't declare: " <> Enum.join(fields, ", ")
+            )
+        end
+
+        case Xenia.Contract.cast(contract, params) do
           {:ok, typed} ->
             unquote(callback)(typed, socket)
 
@@ -25,7 +39,10 @@ defmodule Xenia.Contract.Events do
                 Enum.map_join(errors, ", ", fn {field, message} -> "#{field} #{message}" end)
             )
 
-            {:noreply, socket}
+            # A reply, so an adapter's ctx.call rejects with the reasons
+            # instead of resolving with null. Plain events ignore it.
+            refused = Map.new(errors, fn {field, message} -> {Atom.to_string(field), message} end)
+            {:reply, %{xenia_refused: refused}, socket}
         end
       end
     end

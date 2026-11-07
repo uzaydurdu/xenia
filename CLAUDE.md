@@ -20,6 +20,10 @@ the implementation so the API can be criticised cheaply.
   author. The plan was `docs/NEXT_RELEASE.md`, local only.
 - **Unreleased, on `main` (2026-11-03):** the 17th official adapter, AG
   Grid Community (§6 "Official adapters: AG Grid Community").
+- **Experimental, on the `typed-contracts` branch (2026-11-07):** typed
+  contracts, 0.3.0 Stage A steps 1–4 (`Xenia.Contract`, `typed_event`,
+  typed props, `ctx.contract`). Not public API; kept off `main` until 0.2.1
+  is published (§6 "Typed contracts").
 
 Every milestone through M11 is complete, M8 is decided (a JS island, §2),
 and `examples/` holds a runnable examples app (§13). The paragraphs below
@@ -477,6 +481,15 @@ over accessing LiveView directly. Each instance gets its own `ctx`.
     (`DOMDebugger.getEventListeners`): one more on the page than off it,
     the same after five round trips, and one leaked per visit with
     `abortContext` emptied.
+- `ctx.contract` (experimental, 0.3.0): the island's contract description,
+  read from `data-xenia-contract` (`Xenia.Contract.metadata/1`), or `null`
+  without one. Parsed once per distinct text and frozen, so islands of one
+  tag share one object; a re-rendered attribute is read again. An adapter
+  builds a `<select>` from `ctx.contract.room.values` instead of listing the
+  rooms again. Props aren't cast in JavaScript: the server dumps them with
+  the contract (§6 "Typed contracts").
+  - **Justification:** data on `ctx`, like `ctx.id`; no callback, so not a
+    lifecycle concept.
 - `ctx.hook`: the raw LiveView hook, the escape hatch. Use only when an
   integration needs a LiveView capability Xenia doesn't expose. References
   must not be retained across destroy or remount. Since `ctx.upload`, no
@@ -556,6 +569,11 @@ server it's plain Phoenix: `handle_event` returns `{:reply, map, socket}`.
 - **Rejects** when undeclared, unbound, from a dead ctx, or when LiveView
   rejects the push. The reply may arrive after the instance is gone: the
   adapter checks `ctx.isAlive()`, as with any async work.
+- **Rejects when a contract refused the payload** (experimental, 0.3.0):
+  `typed_event` replies `%{xenia_refused: %{"day" => "can't be blank"}}`,
+  and the call rejects with an error whose `refused` holds those reasons.
+  Without the reply, LiveView resolves a `{:noreply, socket}` with `null`
+  (§6 "Typed contracts"). Plain events ignore replies.
 - **Justification.** Not a lifecycle concept (no new callback; it's
   transport, like `emit`), but it extends the contract, so it's written
   down here. Pull-style libraries ask for data and wait for the answer:
@@ -1926,7 +1944,7 @@ reached through a `types` condition before `default` in every
 `package.json` export. esbuild ignores `types` and keeps using `default`.
 Checked by `npm run types` in `mix check`: `test/types` has a JSDoc
 fixture (`core.js`) and a TypeScript one (`adapters.ts`). Each
-`@ts-expect-error` there is a mistake the types must catch (11 in the
+`@ts-expect-error` there is a mistake the types must catch (12 in the
 core fixture), so an unused one fails `tsc`. `check_package` checks every
 export condition's file is in the Hex package.
 
@@ -2032,6 +2050,62 @@ LiveView 1.2.13, Chromium):
   with a map. The JS side would read `data-xenia-prop-*` and could skip
   parsing and comparing a key whose raw string didn't change. A core
   change: the author's decision (`docs/NEXT_RELEASE.md`).
+
+### Typed contracts (experimental, verified 2026-11-07)
+
+0.3.0 Stage A, steps 1–4, on the `typed-contracts` branch; not public API
+(`@moduledoc false`). One declaration (a keyword list of Ecto types, or a
+schema with `only:`), used both ways:
+- `Xenia.Contract`: `new/2`, `cast/2` (JS → Elixir), `dump/2` (Elixir →
+  JS), `metadata/1` (the description for JavaScript), `unknown_fields/2`.
+  Ecto is an optional dependency.
+- `typed_event "name", contract, :fun` (`use Xenia.Contract.Events`): a
+  `handle_event` clause that casts first. A refused payload is logged and
+  never reaches `fun`; the reply carries the reasons. Fields the contract
+  doesn't declare are logged at debug level.
+- `<.xenia contract={...}>` and the DSL's `contract:` dump the props the
+  contract declares, and render `data-xenia-contract`; `ctx.contract`
+  reads it (§4 ctx).
+
+Tests: `test/xenia/core/contract_test.exs`, `contract/events_test.exs`
+and `contract/props_test.exs` (25 and 6 doctests), `test/js/contract.test.js`
+(7), a types fixture, the examples' `/contracts` with
+`islands_test.exs` (2) and `e2e/contracts.test.mjs` (2).
+
+- **Decided by the author (2026-11-06):** integers beyond ±(2⁵³−1) are
+  refused both ways (`cast` errors, `dump` raises); an invalid event payload
+  is logged and refused; one attribute per prop joins 0.3.0.
+- **A typed form field crashed on its first `phx-change`.** The form holds
+  the submitted param, `"3"`, and `dump` refused it as an integer: the
+  LiveView crashed on every click. `dump` now casts first, so `"3"` dumps
+  as `3`, and the adapter gets a number back. That replaces adapter code
+  like the demo rating's `toRating`. Mutation-checked in the browser:
+  without the cast, the server raises `guests: "3" is not a valid
+  :integer`.
+- **A custom Ecto type's dump is for the database.** `Ecto.UUID` dumped
+  to 16 raw bytes, which JSON can't encode. Custom types use
+  `Ecto.Type.embedded_dump(type, value, :json)`, what Ecto stores in a
+  JSON column (the UUID's string). Enums keep `Ecto.Type.dump`, which
+  round-trips with `cast`.
+- **A refused call resolved with `null`.** LiveView resolves a hook's
+  `pushEvent` with the reply, `null` for `{:noreply, socket}`
+  (`pushHookEvent`), so `const {options} = await ctx.call(...)` threw a
+  `TypeError`. Hence the `xenia_refused` reply (§4 Calls). LiveView
+  accepts `{:reply, map, socket}` from any event (`channel.ex`), so plain
+  events are unaffected.
+- **Not in JavaScript (the plan changed after testing):** prop
+  casting (the server's dump already gives numbers) and an "undeclared
+  fields" warning on `ctx.emit` (only the server knows which contract an
+  event uses; `typed_event` logs them instead).
+- **Module attributes hold only escapable values,** so `normalize:` must
+  be `&Mod.fun/1`, not an anonymous `fn`, in a contract stored in `@booking`
+  (checked with `Macro.escape`).
+- **Testing notes:**
+  - since OTP 26, a printed map's key order isn't guaranteed: compare
+    fields, not `inspect` output;
+  - the global atom count isn't a reliable "no atom created" check under
+    async tests; check `String.to_existing_atom` of the refused value
+    raises.
 
 ### Subtraction study — completed
 
@@ -2509,6 +2583,7 @@ The README says when a plain hook is enough.
 | Form echoes | Adapter-owned (§6: echo suppression never in the core). Monaco keeps pending echoes; a custom element whose events fire only for user input needs none | M5.5 |
 | Files | `ctx.upload(name, files)` over LiveView's upload channel; logs and returns `false` instead of throwing | M5.5. Replaced the only `ctx.hook` use (wavesurfer) |
 | TypeScript declarations | `priv/types` (hand-written `.d.ts`): the generic `Adapter<Instance, Props, Events, Commands>`, `Ctx`, the core functions, and each official adapter; a `types` condition on every export; checked in `mix check` (`test/types`); JSDoc `/** @type {import("xenia").Adapter<...>} */` for plain JS, a `.ts` file otherwise | 0.2.0 task 4 (2026-11-01). The author's decision: the JSDoc comment, no `defineAdapter`. Types derived from the Elixir declaration wait for the typed-contracts track (§6 "TypeScript declarations") |
+| Typed contracts (experimental) | `Xenia.Contract` (Ecto optional): `cast` JS → Elixir, `dump` Elixir → JS (cast first), `metadata` for `data-xenia-contract`; `typed_event`; `contract:` on `<.xenia>` and the DSL; `ctx.contract`; a refused `ctx.call` rejects with `error.refused` | 0.3.0 Stage A, steps 1–4 (2026-11-06/07): the author implemented, Claude tested. Not public API until approved; on the `typed-contracts` branch until 0.2.1 is published (§6 "Typed contracts") |
 | `ctx.signal` | One `AbortSignal` per instance, from the page's own window, aborted when its destruction begins (destroy, a replacing remount, a failed mount), before `adapter.destroy`; `ctx.remount()` itself aborts nothing | 0.2.0, implemented by the author (2026-11-01). §4 ctx |
 
 ### Consequences accepted
@@ -2668,7 +2743,7 @@ xenia_demo/             # mix phx.new, depends on {:xenia, path: "../xenia"}
   also shows how it's made: a "How it's made" section of short snippets,
   `<.snippet title=... code={...}>` (`components/snippets.ex`), the code as
   a `~S` string so HEEx tags and braces show as they are (`~S'''` when the
-  code holds `~H"""`). Every example has one (37 pages); a browser test in
+  code holds `~H"""`). Every example has one (38 pages); a browser test in
   `examples.test.mjs` visits each example from the home page and fails if
   one shows no snippet. CI compiles, builds and browser-tests the
   examples (the `browser` job).

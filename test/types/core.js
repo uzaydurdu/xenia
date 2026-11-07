@@ -31,6 +31,8 @@ export const gauge = {
     ctx.emit("ready")
     fetch("/gauge.json", { signal: ctx.signal })
     el.ownerDocument.addEventListener("keydown", () => {}, { signal: ctx.signal })
+    const rooms = ctx.contract?.room?.values ?? []
+    rooms.map((room) => room.toUpperCase())
 
     // @ts-expect-error: an event the adapter doesn't declare
     ctx.emit("chnage", { value: 1 })
@@ -40,6 +42,8 @@ export const gauge = {
     ctx.emit("change")
     // @ts-expect-error: ctx has no such function
     ctx.emitt("change", { value: 1 })
+    // @ts-expect-error: the contract is read-only
+    ctx.contract = null
     // @ts-expect-error: a prop the server doesn't send
     props.valeu
 

@@ -9,6 +9,7 @@ defmodule XeniaExamplesWeb.IslandsTest do
   """
   use XeniaExamplesWeb.ConnCase, async: true
 
+  import ExUnit.CaptureLog
   import Phoenix.LiveViewTest
   import Xenia.Test
 
@@ -136,6 +137,33 @@ defmodule XeniaExamplesWeb.IslandsTest do
 
       # The page counts searches, and tells the island through a prop.
       assert xenia_props(view, "countries")["placeholder"] =~ "1 searches so far"
+    end
+  end
+
+  describe "typed contracts (/contracts)" do
+    test "the form's text comes back to the island as a number", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/contracts")
+      assert xenia_props(view, "booking_guests") == %{"guests" => 2}
+
+      view |> form("#booking-form", booking: %{guests: "3"}) |> render_change()
+      assert xenia_props(view, "booking_guests") == %{"guests" => 3}
+    end
+
+    test "a call arrives cast; a refused one gets the reasons back", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/contracts")
+
+      assert xenia_call(view, "rooms", :check, %{"day" => "2026-11-08", "room" => "double"}) ==
+               %{available: true, day: "2026-11-08"}
+
+      assert render(view) =~ "day: ~D[2026-11-08]"
+
+      log =
+        capture_log(fn ->
+          assert xenia_call(view, "rooms", :check, %{"day" => "", "room" => "single"}) ==
+                   %{xenia_refused: %{"day" => "can't be blank"}}
+        end)
+
+      assert log =~ ~s|refused an invalid "check_room" payload: day can't be blank|
     end
   end
 end

@@ -61,6 +61,7 @@
  * Props without a handler are assigned directly: `instance[key] = value`.
  */
 
+import { readContract, refusedBy, refusedError } from "./contract.js";
 import { isMac, matchShortcut, readShortcuts } from "./shortcuts.js";
 import { decodeProps, changedKeys, jsonEqual } from "./props.js";
 import {
@@ -572,10 +573,16 @@ export class Controller {
     // refused by that page's addEventListener.
     const view = this.hook.el.ownerDocument?.defaultView;
     const aborter = new (view?.AbortController ?? AbortController)();
+    const container = this.hook.el;
 
     const ctx = {
       id: this.hook.el.id,
       hook: this.hook,
+
+      /** The island's contract description, or null (experimental, see contract.js). */
+      get contract() {
+        return readContract(container);
+      },
 
       /** Aborted once this instance's destruction begins: cancels fetches, removes listeners. */
       signal: aborter.signal,
@@ -1101,9 +1108,11 @@ export class Controller {
    * XeniaCall hook registered, or a server-rendered container without one),
    * the container's own hook pushes, as a fallback.
    *
-   * Rejects when the event isn't declared or bound, or when LiveView rejects
-   * the push (disconnected, the server crashed). An adapter awaiting a call
-   * checks `ctx.isAlive()` before using the reply, as with any async work.
+   * Rejects when the event isn't declared or bound, when LiveView rejects
+   * the push (disconnected, the server crashed) or when a typed_event's
+   * contract refused the payload (error.refused holds the reasons).
+   * An adapter awaiting a call checks `ctx.isAlive()` before using the reply,
+   * as with any async work.
    *
    * @param {string} name    Adapter event name.
    * @param {*}      payload Data sent to the server.
@@ -1134,7 +1143,12 @@ export class Controller {
       callHook = this.callHook();
     }
 
-    return (callHook ?? this.hook).pushEvent(serverEvent, payload);
+    const reply = await (callHook ?? this.hook).pushEvent(serverEvent, payload);
+
+    // typed_event's reply when its contract refused the payload.
+    if (refusedBy(reply)) throw refusedError(name, reply.xenia_refused);
+
+    return reply;
   }
 
   /** The XeniaCall hook of this container's call element, if mounted. */
