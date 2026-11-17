@@ -27,6 +27,7 @@ test('"xenia" exports the core and nothing of Monaco', () => {
     "adapterHook",
     "createHooks",
     "readProvider",
+    "setDebug",
     "setProvider",
     "subscribeProvider",
   ]);

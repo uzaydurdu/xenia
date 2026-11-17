@@ -153,6 +153,13 @@ export function createHooks(adapters: Record<string, AnyAdapter>): Record<string
 /** One adapter as one LiveView hook, e.g. for a co-located hook's `export default`. */
 export function adapterHook(adapter: AnyAdapter, hookName?: string): HookDefinition;
 
+/**
+ * Xenia's debug level for this tab, kept in sessionStorage as `xenia:debug`:
+ * `true` reports problems, `"trace"` also logs every event and call, `false`
+ * turns Xenia's diagnostics off. Unset, Xenia follows LiveView's debug setting.
+ */
+export function setDebug(level: boolean | "trace"): void;
+
 /** Publishes an app-wide value; adapters that consume `name` get it as a prop. */
 export function setProvider(name: string, value: unknown): void;
 

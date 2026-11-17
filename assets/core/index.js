@@ -9,3 +9,7 @@ export {
   readProvider,
   subscribe as subscribeProvider,
 } from "./providers.js";
+
+// Xenia's diagnostics (the lifecycle guard): `setDebug(true | "trace" | false)`
+// for this tab. Unset, Xenia follows LiveView's own debug setting.
+export { setDebug } from "./debug.js";

@@ -2,7 +2,7 @@
 // A plain-JavaScript adapter typed with a JSDoc comment: the way most apps
 // will use Xenia's types. Nothing here runs; tsc only checks it.
 
-import { createHooks, adapterHook, setProvider, readProvider, subscribeProvider } from "xenia"
+import { createHooks, adapterHook, setProvider, readProvider, subscribeProvider, setDebug } from "xenia"
 
 /** A stand-in for a library's own type, as chart.js would provide. */
 class Gauge {
@@ -115,6 +115,12 @@ export const one = adapterHook(gauge, "Gauge")
 createHooks({ Broken: { mount() {} } })
 
 setProvider("theme", "dark")
+
+setDebug(true)
+setDebug("trace")
+setDebug(false)
+// @ts-expect-error: not a debug level
+setDebug("verbose")
 /** @type {{value: string} | null} */
 const theme = readProvider("theme")
 const stop = subscribeProvider("theme", (value) => console.log(value))
