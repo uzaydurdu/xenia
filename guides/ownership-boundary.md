@@ -134,7 +134,9 @@ rejects, and its `signal` is aborted.
 - The adapter declares which events exist: `events: { change: { debounce: 300 } }`.
 - The page decides which LiveView event each one becomes: `on_change="..."`
   on a declared tag, or `events={%{change: "..."}}` on `<.xenia>`.
-- An event the page didn't bind is dropped. An event the adapter didn't
+- An event the page didn't bind is dropped. With Xenia's debugging on,
+  which it is by default in local development, it's also reported (see
+  Debugging, below). An event the adapter didn't
   declare logs a warning and is dropped.
 - Debounce is per event, and keeps the latest payload.
 - When a LiveView navigation starts, every pending debounced event is sent
@@ -316,6 +318,39 @@ instances, their text and their undo history.
   carries the whole value, like Monaco's `change`, puts the server right
   again; if the server must know the value as soon as it reconnects, make
   the island a form field.
+
+## Debugging
+
+Xenia can report what went wrong with an island, in the browser console.
+Until you choose, it follows LiveView's own debugging
+(`liveSocket.enableDebug()`), which LiveView turns on by itself when the
+page is served from `localhost`. So in local development the reports are
+on, and in production they're off. To choose for yourself:
+
+```js
+import { setDebug } from "xenia";
+
+setDebug(true); // on, wherever the page is served from
+setDebug(false); // off, on localhost too
+```
+
+Or from the browser console, with no code change:
+`sessionStorage.setItem("xenia:debug", "false")` (or `"true"`), and
+`sessionStorage.removeItem("xenia:debug")` to follow LiveView again.
+Either way it lasts for that browser tab.
+
+With it on, an event your adapter emits that the page didn't bind is
+reported once per island and event. Leaving an event unbound is often what
+you want, so this one is an info message, not a warning:
+
+```text
+[Xenia] missing binding: island "sales-chart" (adapter "Chart") emitted "click", but the page binds no LiveView event to it.
+  Xenia dropped it, so the server never heard it. Reported once per island and event.
+  Possible causes:
+  - the tag has no on_click="..." (a declared tag), or <.xenia> has no "click" key in its events={...};
+  - a misspelled key: this island binds "change";
+  - it's intended: an island sends only the events its page binds.
+```
 
 ## What Xenia guarantees, and the tests that prove them
 

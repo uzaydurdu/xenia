@@ -200,11 +200,14 @@ test("D: a value, then null, then no value: the server and the conditional UI fo
   await page.close()
 })
 
+// With Xenia's debugging off. Unset, it follows LiveView's, which LiveView
+// turns on by itself on localhost (the next tests).
 test("D: an event the page doesn't bind is dropped silently: no push, no message", async () => {
   const { page, problems } = await open()
   const messages = []
   page.on("console", (m) => { if (!m.text().includes("📡")) messages.push(m.text()) })
   await page.evaluate(() => {
+    sessionStorage.setItem("xenia:debug", "false")
     window.__pushes = []
     const execJS = window.liveSocket.execJS.bind(window.liveSocket)
     window.liveSocket.execJS = (el, encoded, ...rest) => {
@@ -218,6 +221,64 @@ test("D: an event the page doesn't bind is dropped silently: no push, no message
 
   assert.deepEqual(await page.evaluate(() => window.__pushes), [])
   assert.deepEqual(messages.filter((m) => m.includes("unbound")), [])
+  assert.deepEqual(problems, [])
+  await page.close()
+})
+
+// Stage B: with Xenia's debugging on (setDebug, or its sessionStorage key),
+// the same event is reported, once per island and event (CLAUDE.md §4
+// Diagnostics), as an info: leaving an event unbound is often intended.
+// It's still dropped.
+test("D: with debugging on, an unbound event is reported once per island, and still not pushed", async () => {
+  const { page, problems } = await open()
+  const infos = []
+  const warnings = []
+  page.on("console", (m) => {
+    if (m.type() === "info") infos.push(m.text())
+    if (m.type() === "warning") warnings.push(m.text())
+  })
+  await page.evaluate(() => {
+    sessionStorage.setItem("xenia:debug", "true")
+    window.__pushes = []
+    const execJS = window.liveSocket.execJS.bind(window.liveSocket)
+    window.liveSocket.execJS = (el, encoded, ...rest) => {
+      for (const [command, args] of JSON.parse(encoded)) if (command === "push") window.__pushes.push(args.event)
+      return execJS(el, encoded, ...rest)
+    }
+  })
+
+  await emit(page, "emitter", "unbound", { value: 1 })
+  await emit(page, "emitter", "unbound", { value: 2 })
+  await page.waitForTimeout(300)
+
+  assert.deepEqual(await page.evaluate(() => window.__pushes), [])
+  const reports = infos.filter((m) => m.includes("missing binding"))
+  assert.equal(reports.length, 1, infos.join("\n"))
+  assert.match(reports[0], /island "emitter" \(adapter "[^"]+"\) emitted "unbound"/)
+  assert.match(reports[0], /on_unbound="\.\.\."/)
+  assert.deepEqual(warnings.filter((m) => m.includes("[Xenia]")), [])
+  assert.deepEqual(problems, [])
+  await page.close()
+})
+
+// Nothing set: Xenia follows LiveView's debugging, and LiveView's connect()
+// turns it on for localhost and *.localhost (1.2.12 and 1.2.13). So reports
+// show in local development by default; this test notices if a LiveView
+// release stops doing that.
+test("D: on localhost, with nothing set, reports follow LiveView's own debugging, which is on", async () => {
+  const { page, problems } = await open()
+  const infos = []
+  page.on("console", (m) => { if (m.type() === "info") infos.push(m.text()) })
+  const before = await page.evaluate(() => ({
+    xenia: sessionStorage.getItem("xenia:debug"),
+    liveView: window.liveSocket.isDebugEnabled(),
+  }))
+  assert.deepEqual(before, { xenia: null, liveView: true })
+
+  await emit(page, "emitter", "unbound", { value: 1 })
+  await page.waitForTimeout(300)
+
+  assert.equal(infos.filter((m) => m.includes("missing binding")).length, 1, infos.join("\n"))
   assert.deepEqual(problems, [])
   await page.close()
 })

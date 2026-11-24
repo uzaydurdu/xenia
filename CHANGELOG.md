@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **`setDebug`, Xenia's debugging switch** (from `"xenia"`). Xenia
+  reports problems with islands in the browser console. Until it's set,
+  Xenia follows LiveView's own debugging (`liveSocket.enableDebug()`),
+  which LiveView turns on by itself on `localhost`: so reports show in
+  local development, and not in production. `setDebug(true)` and
+  `setDebug(false)` choose for the browser tab, and the console can too:
+  `sessionStorage.setItem("xenia:debug", "false")`. The first report: an
+  event an adapter emits that the page didn't bind is named once per
+  island and event, with the attribute that would bind it, as an info
+  message, because leaving an event unbound is often intended. With
+  debugging off, nothing changes.
+
 ## 0.2.1 (2026-11-07)
 
 - **An official adapter for AG Grid Community** (MIT), the 17th:

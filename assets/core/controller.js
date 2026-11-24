@@ -62,6 +62,7 @@
  */
 
 import { readContract, refusedBy, refusedError } from "./contract.js";
+import { reportProblem } from "./debug.js";
 import { isMac, matchShortcut, readShortcuts } from "./shortcuts.js";
 import { decodeProps, changedKeys, jsonEqual } from "./props.js";
 import {
@@ -459,6 +460,9 @@ export class Controller {
     // --- Queues ---------------------------------------------------------
     this.commands = []; // commands waiting for a ready instance
     this.pendingEvents = new Map(); // event name → { timer, serverEvent, payload }
+
+    // --- Diagnostics (debug.js) ------------------------------------------
+    this.reportedUnbound = new Set(); // events already reported as unbound
 
     // --- Providers ------------------------------------------------------
     this.consumes = normalizeConsumes(adapter.consumes);
@@ -1034,6 +1038,7 @@ export class Controller {
     const { serverEvent, problem } = this.serverEventFor(name);
     if (problem === "undeclared")
       console.warn(`[Xenia] Undeclared event: "${name}"`);
+    if (problem === "unbound") this.reportUnbound(name);
     if (!serverEvent) return;
 
     const debounce = this.adapter.events[name]?.debounce ?? 0;
@@ -1065,6 +1070,46 @@ export class Controller {
     }, debounce);
 
     this.pendingEvents.set(name, { timer, serverEvent, payload });
+  }
+
+  /**
+   * Category 2, missing binding (the lifecycle guard): the adapter emitted
+   * an event the page didn't bind, so it was dropped. Silent unless Xenia's
+   * debugging is on (debug.js), as CLAUDE.md §4 says; then reported once
+   * per island and event. An event the page leaves unbound on purpose is
+   * normal, so the report offers that as a cause too.
+   */
+  reportUnbound(name) {
+    if (this.reportedUnbound.has(name)) return;
+
+    let bound = [];
+    try {
+      const bindings = this.hook.el.getAttribute("data-xenia-events");
+      bound = Object.keys(JSON.parse(bindings ?? "{}") ?? {});
+    } catch {
+      // serverEventFor() already reported unreadable bindings.
+    }
+
+    const reported = reportProblem({
+      category: "missing binding",
+      // Often intended (an island sends only what its page binds), so not
+      // a warning.
+      severity: "info",
+      island: this.hook.el,
+      observed: `emitted "${name}", but the page binds no LiveView event to it.`,
+      effect:
+        "Xenia dropped it, so the server never heard it. " +
+        "Reported once per island and event.",
+      causes: [
+        `the tag has no on_${name}="..." (a declared tag), or <.xenia> ` +
+          `has no "${name}" key in its events={...};`,
+        `a misspelled key: this island binds ` +
+          (bound.length ? bound.map((b) => `"${b}"`).join(", ") : "none") +
+          ";",
+        "it's intended: an island sends only the events its page binds.",
+      ],
+    });
+    if (reported) this.reportedUnbound.add(name);
   }
 
   /**

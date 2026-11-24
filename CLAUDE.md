@@ -533,7 +533,9 @@ Rules:
   reverts `data-xenia-props` (§6, M5 findings). Payloads that aren't plain
   objects, and hooks without a `liveSocket`, still use `hook.pushEvent`.
 - An event the page didn't bind is dropped silently, like an unbound `phx-`
-  binding. Emitting a name the adapter didn't declare in `events` logs a
+  binding. With Xenia's debugging on (by default in local development),
+  it's also reported, once per island and event (Diagnostics, below).
+  Emitting a name the adapter didn't declare in `events` logs a
   warning and is dropped, so typos show up in development.
 - Debounce is per logical event. `0` or absent sends immediately. Debounce
   keeps only the latest payload ("last write wins"). That is right for
@@ -790,6 +792,51 @@ new lifecycle concept (§10 Tier 1 test holds).
   multitrack already declare an `error` event, so `on_error` would clash
   with their generated attribute. `loading`, `error` and `on_crash` are
   reserved in the DSL (`event :crash` would generate `on_crash`).
+
+#### Diagnostics (the lifecycle guard, Stage B, 2026-11-18)
+
+Reports that explain why an island misbehaves (`assets/core/debug.js`),
+on by default only in local development (below). Logging only, so not a
+lifecycle concept (§10).
+
+- **The switch:** `setDebug(level)` from `"xenia"`, with `level` one of
+  `true`, `"trace"` or `false` (the lifecycle guard's decision 2).
+  - Kept in `sessionStorage` as `xenia:debug` (the text `"true"`,
+    `"trace"` or `"false"`), so it lasts for the tab, and the console can
+    set the key directly.
+  - Unset, or set to text Xenia doesn't know, it follows LiveView's
+    `liveSocket.isDebugEnabled()`. Once set, it wins, `false` included.
+  - Read on every check, as LiveView reads its own flag, so a change
+    applies without a reload. It never throws; anything else passed to
+    `setDebug` warns and changes nothing.
+  - **On by default on localhost (found 2026-11-24).** LiveView's
+    `connect()` calls `enableDebug()` when the host is `localhost` or
+    `*.localhost`, unless `isDebugDisabled()` (1.2.12 and 1.2.13). So,
+    unset, Xenia's reports show in local development and not in
+    production. Decided 2026-11-24 (option A): keep following LiveView,
+    and print a report about something often intended with
+    `console.info` (`severity: "info"`), keeping `console.warn` for what
+    is surely wrong. The alternative, Xenia off until `setDebug`, would
+    have hidden the reports from most developers and undone decision 2.
+    `integrity.test.mjs` checks the default, so the nightly job notices
+    if a LiveView release changes it.
+- **Levels:** `true` prints problem reports, only when something is wrong.
+  `"trace"` will add one line per event and call (piece 3); until then it
+  reports like `true`.
+- **A report's format** (`reportProblem`): `[Xenia] <category>: island
+  "<id>" (adapter "<name>") <what was observed>`, then the effect, then
+  the possible causes, offered as possibilities, never as conclusions.
+  Categories use the six failure categories' names (§6 "Lifecycle
+  integrity").
+- **Missing binding (category 2):** an emit the page didn't bind is still
+  dropped, and reported once per island and event. The report names the
+  `on_<event>` attribute and the keys the island does bind, and says that
+  leaving an event unbound may be intended; for that reason it prints
+  with `console.info`, not as a warning. A report is used up only when
+  it printed, so turning debugging on later still reports. `ctx.call`
+  already rejects in this case, and an undeclared event keeps its own
+  warning. Tests: `test/js/debug.test.js` (15) and `debug_reports.test.js`
+  (10), mutation-checked.
 
 ### Known contract gaps — found by writing `EXAMPLE_APP.md`
 
@@ -2141,7 +2188,9 @@ tests fail.
 - **`null` in a payload arrives as `nil`**, not as a missing key, and an
   empty payload as `%{}`.
 - **An unbound event** (category 2) is dropped silently: no push, no
-  message, as §4 says.
+  message, as §4 says. (Since Stage B, with Xenia's debugging on, it's
+  also reported; the test now turns Xenia's switch off, because on
+  localhost it follows LiveView's, which is on there.)
 - **An event with no `handle_event` clause** (category 3) crashes the
   LiveView. The browser shows nothing: LiveView rejoins quietly, the server
   starts over from `mount`, and islands with stable ids stay mounted; the
@@ -2679,6 +2728,7 @@ The README says when a plain hook is enough.
 | TypeScript declarations | `priv/types` (hand-written `.d.ts`): the generic `Adapter<Instance, Props, Events, Commands>`, `Ctx`, the core functions, and each official adapter; a `types` condition on every export; checked in `mix check` (`test/types`); JSDoc `/** @type {import("xenia").Adapter<...>} */` for plain JS, a `.ts` file otherwise | 0.2.0 task 4 (2026-11-01). The author's decision: the JSDoc comment, no `defineAdapter`. Types derived from the Elixir declaration wait for the typed-contracts track (§6 "TypeScript declarations") |
 | Typed contracts (experimental) | `Xenia.Contract` (Ecto optional): `cast` JS → Elixir, `dump` Elixir → JS (cast first), `metadata` for `data-xenia-contract`; `typed_event`; `contract:` on `<.xenia>` and the DSL; `ctx.contract`; a refused `ctx.call` rejects with `error.refused` | 0.3.0 Stage A, steps 1–4 (2026-11-06/07): the author implemented, Claude tested. Not public API until approved; on the `typed-contracts` branch until 0.2.1 is published (§6 "Typed contracts") |
 | `ctx.signal` | One `AbortSignal` per instance, from the page's own window, aborted when its destruction begins (destroy, a replacing remount, a failed mount), before `adapter.destroy`; `ctx.remount()` itself aborts nothing | 0.2.0, implemented by the author (2026-11-01). §4 ctx |
+| Diagnostics switch | `setDebug(level)` from `"xenia"`, `level` one of `true`, `"trace"`, `false`; kept in `sessionStorage` as `xenia:debug`; unset, it follows LiveView's `isDebugEnabled()`, and once set it wins; `true` gives problem reports, `"trace"` also a line per event and call | The author, 2026-10-31 (the lifecycle guard's decision 2); built 2026-11-18 (§4 Diagnostics). No global object: an export, plus the `sessionStorage` key for the console |
 
 ### Consequences accepted
 

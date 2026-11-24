@@ -6,8 +6,9 @@
 // - false:   Xenia's diagnostics off.
 //
 // Unset, Xenia follows LiveView's own debug setting
-// (`liveSocket.enableDebug()`). Once set, Xenia's level wins, `false`
-// included. It's kept in sessionStorage, so it lasts for this tab, and the
+// (`liveSocket.enableDebug()`), which LiveView turns on by itself on
+// localhost: so problem reports show in local development by default.
+// Once set, Xenia's level wins, `false` included. It's kept in sessionStorage, so it lasts for this tab, and the
 // browser console can change it too:
 //
 //   sessionStorage.setItem("xenia:debug", "trace")
@@ -62,4 +63,54 @@ export function debugLevel() {
   } catch {
     return false;
   }
+}
+
+/**
+ * Prints a problem report when the level is `true` or `"trace"`, in the
+ * lifecycle guard's format: the category's name, what was observed, its
+ * effect, and the possible causes, offered as possibilities, never as
+ * conclusions. Returns whether it printed, so a caller that reports
+ * something only once marks it reported only when it really was.
+ *
+ * `severity: "info"` is for what is often intended, such as an event the
+ * page chose not to bind: it prints with `console.info`, without the
+ * yellow of a warning. LiveView turns its debugging on by itself on
+ * localhost, so these reports show in local development by default, and
+ * a warning there should mean something is wrong.
+ *
+ * @param {{
+ *   category: string,
+ *   island: Element,
+ *   observed: string,
+ *   effect: string,
+ *   causes: string[],
+ *   severity?: "warning" | "info",
+ * }} report
+ * @returns {boolean}
+ */
+export function reportProblem({
+  category,
+  island,
+  observed,
+  effect,
+  causes,
+  severity = "warning",
+}) {
+  if (!debugLevel()) return false;
+
+  const print = severity === "info" ? console.info : console.warn;
+  print(
+    `[Xenia] ${category}: ${describeIsland(island)} ${observed}\n` +
+      `  ${effect}\n` +
+      `  Possible causes:\n` +
+      causes.map((cause) => `  - ${cause}`).join("\n"),
+  );
+  return true;
+}
+
+/** How a report names an island: its id and its adapter, as rendered. */
+export function describeIsland(el) {
+  const id = el?.id ? `"${el.id}"` : "without an id";
+  const adapter = el?.getAttribute?.("data-xenia-adapter");
+  return adapter ? `island ${id} (adapter "${adapter}")` : `island ${id}`;
 }
