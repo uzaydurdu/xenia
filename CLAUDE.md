@@ -27,6 +27,11 @@ the implementation so the API can be criticised cheaply.
   contracts, 0.3.0 Stage A steps 1–4 (`Xenia.Contract`, `typed_event`,
   typed props, `ctx.contract`). Not public API (§6 "Typed contracts").
   0.2.1's `main` was merged into it on 2026-11-17; 0.3.0 continues there.
+- **0.3.0's lifecycle guard, Stage B, on the same branch (2026-12-02):**
+  the browser side is done: `setDebug`, the missing-binding and
+  identity-change reports, duplicate ids, and the `"trace"` level with
+  performance measures (§4 Diagnostics). Its Elixir steps (telemetry,
+  one event transport) wait for the author's decision.
 
 Every milestone through M11 is complete, M8 is decided (a JS island, §2),
 and `examples/` holds a runnable examples app (§13). The paragraphs below
@@ -838,6 +843,43 @@ lifecycle concept (§10).
   already rejects in this case, and an undeclared event keeps its own
   warning. Tests: `test/js/debug.test.js` (15) and `debug_reports.test.js`
   (10), mutation-checked.
+- **Identity change (category 5, `assets/core/identity.js`):** an island
+  LiveView replaced where an update was probably meant.
+  - **Seen without a LiveSocket option or an observer:** a hook's
+    `mounted()` records the island's parent, and its `destroyed()` the
+    departure; the first of a patch queues one microtask, which sees the
+    whole patch (§6 "Lifecycle integrity").
+  - **A slot** is a parent element and an adapter name. Exactly one
+    departure and one arrival in a slot, in one patch, is a swap; any
+    other count (a list growing, two swapped at once) stays quiet, and so
+    does a destroy and a mount in different patches (a navigation).
+  - **Two reports, each once per slot:** the first swap (a new id: "its
+    id changed from "a" to "b"", with what a stable id is; the same id:
+    the element around it was rebuilt), and a new id never seen in that
+    slot in 3 swaps in a row ("has had a new id in each of the last 3
+    updates", `FRESH_IN_A_ROW`). Ids seen before don't count, so tabs
+    switched back and forth never look like a changing id. A slot
+    remembers its last 20 ids (`SEEN_LIMIT`).
+  - **Info, not warnings** (decided 2026-12-02, Claude, under option A):
+    paging through records (`id={"chart-#{@record.id}"}`) and tabs give a
+    new id on purpose, and the reports show on localhost by default.
+  - Only reports: Xenia never rewrites an id or remounts by itself. With
+    debugging off at mount, an island isn't recorded, so it's never
+    reported later either.
+- **Duplicate ids:** LiveView already finds them, with its debugging on,
+  after every patch (`detectDuplicateIds`: a `console.error` and a
+  `phx:live-view:diagnostic` window event, code `dom.duplicate-id`,
+  metadata `{id, elements}`, 1.2.13). Xenia listens once per window and,
+  when islands are among the elements, warns (`console.warn`: always a
+  mistake) with them named, and that a `Xenia.push_to/4` to that id
+  reaches every one. It never scans the page itself.
+  - Tests: `test/js/debug_identity.test.js` (14, ten planted mistakes
+    caught), and two browser tests in `integrity.test.mjs` on
+    `/integrity`: `unstable-N` reported once, then once as a changing id
+    after three re-renders, never `stable`; and LiveView's real
+    duplicate-id event, with a copy of `stable` added, named in one
+    warning. Both fail on a build with the reports as warnings and on a
+    misspelled event name.
 - **The trace (`"trace"`, `console.log` as LiveView's debug lines):** one
   line per message between an island and the server, with the payload's
   shape (`shapeOf`: keys and types, one level, at most 8 keys), never its
@@ -2218,7 +2260,8 @@ tests fail.
 - **An id that changes on every render** (category 5) is destroyed and
   mounted on every patch, as LiveView treats a new id as a new element; a
   stable id beside it is updated in place. Xenia can't tell this from
-  intent, so it's a diagnostic, never a fix.
+  intent, so it's a diagnostic, never a fix (built in Stage B: §4
+  Diagnostics, "Identity change").
 - **One microtask sees a whole patch.** In one patch the new root's mount
   runs first, the updates follow, then the old root's destroy, all before
   a microtask the mount queued. So pairing a destroy with a mount needs no

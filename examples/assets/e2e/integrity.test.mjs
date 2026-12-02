@@ -314,6 +314,77 @@ test("D: with \"trace\", events and commands are traced by shape, and mounts, up
   await page.close()
 })
 
+// Stage B, piece 4 (category 5): an island LiveView replaced where an
+// update was probably meant is reported, as info, because a new id is often
+// intended (paging through records, tabs). B above shows the swap itself.
+test("E: an id that changes on every render is reported as an identity change, then as one that keeps changing", async () => {
+  const { page, problems } = await open()
+  await page.evaluate(() => sessionStorage.setItem("xenia:debug", "true"))
+  await page.reload()
+  await page.waitForSelector("[data-phx-main].phx-connected")
+  await page.waitForFunction(() => window.__integrity?.events.includes("ready emitter #5"))
+  const infos = []
+  const warnings = []
+  page.on("console", (m) => {
+    if (m.type() === "info") infos.push(m.text())
+    if (m.type() === "warning") warnings.push(m.text())
+  })
+  const reports = () => infos.filter((m) => m.includes("identity change"))
+  const rerender = async (n) => {
+    await page.click("#rerender")
+    await page.waitForFunction((n) => document.querySelector("#renders").textContent.includes(`Renders: ${n}`), n)
+    await until(page, `ready unstable-${n} #${5 + n}`)
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0))) // the patch's microtask
+  }
+
+  await rerender(1)
+  assert.equal(reports().length, 1, infos.join("\n"))
+  assert.match(reports()[0], /^\[Xenia\] identity change: island "unstable-1" \(adapter "[^"]+"\) was mounted where island "unstable-0" was destroyed/)
+  assert.match(reports()[0], /its id changed from "unstable-0" to "unstable-1"/)
+
+  await rerender(2)
+  await rerender(3)
+  assert.equal(reports().length, 2, infos.join("\n"))
+  assert.match(reports()[1], /island "unstable-3" .* has had a new id in each of the last 3 updates \("unstable-1", "unstable-2", "unstable-3"\)/)
+
+  await rerender(4)
+  assert.equal(reports().length, 2, "each report once")
+  assert.deepEqual(reports().filter((m) => m.includes('"stable"')), [], "the stable island is never named")
+  assert.deepEqual(warnings.filter((m) => m.includes("[Xenia]")), [])
+  assert.deepEqual(problems, [])
+  await page.close()
+})
+
+// LiveView reports duplicate ids itself, with its debugging on, after every
+// patch: a console error and a `phx:live-view:diagnostic` window event.
+// Xenia names the islands in it. This uses LiveView's event as it is, so the
+// nightly job notices if a LiveView release changes it.
+test("E: LiveView's duplicate-id report gets a warning naming the islands", async () => {
+  const { page, problems } = await open()
+  const warnings = []
+  page.on("console", (m) => { if (m.type() === "warning") warnings.push(m.text()) })
+  // A second island with the same id and adapter, as two <.chart id="sales">
+  // would render. Outside the LiveView, so LiveView never mounts it.
+  await page.evaluate(() => {
+    const copy = document.createElement("div")
+    copy.id = "stable"
+    copy.setAttribute("data-xenia-adapter", document.getElementById("stable").getAttribute("data-xenia-adapter"))
+    document.body.append(copy)
+  })
+
+  await page.click("#rerender")
+  await page.waitForFunction(() => document.querySelector("#renders").textContent.includes("Renders: 1"))
+  await page.waitForTimeout(100)
+
+  const reports = warnings.filter((m) => m.startsWith("[Xenia]"))
+  assert.equal(reports.length, 1, warnings.join("\n"))
+  assert.match(reports[0], /LiveView's "Multiple IDs detected: stable" is about island "stable" \(adapter "[^"]+Probe"\) and island "stable" \(adapter "[^"]+Probe"\)\./)
+  assert.match(reports[0], /Commands sent to "stable" reach every island with that id/)
+  // LiveView's own console error is expected here; nothing else.
+  assert.deepEqual(problems.filter((m) => !m.startsWith("Multiple IDs detected: stable")), [])
+  await page.close()
+})
+
 // The push gets no reply (category 3), and nothing in the browser says why:
 // LiveView rejoins quietly. The islands stay mounted; the server's fresh
 // assigns arrive as ordinary prop updates.

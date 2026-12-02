@@ -109,9 +109,7 @@ test("shapeOf gives keys and types, one level deep, never values", () => {
 });
 
 test("shapeOf shows at most 8 keys, and says how many it left out", () => {
-  const many = Object.fromEntries(
-    [...Array(11)].map((_, i) => [`k${i}`, i]),
-  );
+  const many = Object.fromEntries([...Array(11)].map((_, i) => [`k${i}`, i]));
   assert.match(shapeOf(many), /k7: number, … 3 more\}$/);
 });
 
@@ -308,10 +306,16 @@ test("measures: the mount, and an update named after the props it applied", asyn
 
   assert.deepEqual(measures(), ["xenia:sales:mount"]);
 
-  container.setAttribute("data-xenia-props", JSON.stringify({ data: [1, 2, 3] }));
+  container.setAttribute(
+    "data-xenia-props",
+    JSON.stringify({ data: [1, 2, 3] }),
+  );
   controller.update();
 
-  assert.deepEqual(measures(), ["xenia:sales:mount", "xenia:sales:update:data"]);
+  assert.deepEqual(measures(), [
+    "xenia:sales:mount",
+    "xenia:sales:update:data",
+  ]);
 });
 
 test("an update that changed no prop isn't measured", async (t) => {

@@ -353,6 +353,28 @@ you want, so this one is an info message, not a warning:
   - it's intended: an island sends only the events its page binds.
 ```
 
+It also reports an island that LiveView replaced where you probably meant
+it to update: in one LiveView update, one island of an adapter destroyed
+and another mounted in its place. LiveView treats a new `id` as a new
+element, so an id built from something that changes on each render (a
+counter, a timestamp, a random value, a list index) starts the library
+over every time, losing its selection, focus or undo history. Paging
+through records or switching tabs changes an id on purpose, so this is an
+info message too: once for each place on the page, and once more if the
+id keeps changing.
+
+```text
+[Xenia] identity change: island "chart-8" (adapter "Chart") was mounted where island "chart-7" was destroyed, in one LiveView update, where an update was probably meant.
+  Its adapter started over (destroy, then mount): what the library held, such as a selection, focus or undo history, was lost.
+  Possible causes:
+  - its id changed from "chart-7" to "chart-8". LiveView treats a new id as a new element: give the island an id from data that stays the same (a record's id), not from a counter, a list index, a timestamp or a random value;
+  - it's intended: the page shows a different island here (tabs, an :if).
+```
+
+Two islands with the same id are always a mistake. LiveView reports
+"Multiple IDs detected" itself; Xenia adds a warning that names the
+islands, because a `Xenia.push_to/4` to that id reaches every one of them.
+
 `setDebug("trace")` also prints a line for every message between an
 island and the server, with the keys and types of its data, never the
 values. Only `setDebug` turns it on; following LiveView never does:

@@ -70,6 +70,7 @@ import {
   trace,
   tracing,
 } from "./debug.js";
+import { noteDestroyed, noteMounted, watchDuplicateIds } from "./identity.js";
 import { isMac, matchShortcut, readShortcuts } from "./shortcuts.js";
 import { decodeProps, changedKeys, jsonEqual } from "./props.js";
 import {
@@ -1689,6 +1690,13 @@ export function adapterHook(adapter, hookName) {
       // Its hook exists, so later checks needn't look further.
       registeredAdapters.add(name);
 
+      // Diagnostics (identity.js): where the island sits, to spot one that
+      // LiveView replaced where an update was meant; and LiveView's own
+      // duplicate-id report, to name the islands in it.
+      this._xeniaName = name;
+      this._xeniaParent = noteMounted(this.el, name);
+      watchDuplicateIds(this.el.ownerDocument?.defaultView);
+
       // Starts the island. A retry in the <:error> slot calls it again, for
       // a fresh controller on the same element.
       const start = () => {
@@ -1766,6 +1774,8 @@ export function adapterHook(adapter, hookName) {
     },
 
     destroyed() {
+      noteDestroyed(this.el, this._xeniaName, this._xeniaParent);
+
       this._xeniaObserver?.disconnect();
       this._xeniaObserver = undefined;
 

@@ -20,6 +20,16 @@
   and how long it took. Each island's mount, prop updates, commands and
   calls show in the browser's Performance panel as `xenia:<id>:...`. Only
   `setDebug` turns it on; following LiveView's debugging never does.
+- **Islands replaced where an update was meant are reported.** With
+  debugging on, an island that LiveView destroyed and mounted again in one
+  update, most often because its `id` changed (built from a counter, a
+  timestamp or a list index), is named with the old and new ids, once,
+  and once more if its id keeps changing. It's an info message, since
+  paging through records or switching tabs changes an id on purpose.
+  Xenia never changes the id or remounts by itself.
+- **Duplicate ids name the islands.** When LiveView reports "Multiple IDs
+  detected" and islands are among them, Xenia adds a warning naming them:
+  a `Xenia.push_to/4` to that id reaches every one.
 
 ## 0.2.1 (2026-11-07)
 
