@@ -821,8 +821,9 @@ lifecycle concept (§10).
     `integrity.test.mjs` checks the default, so the nightly job notices
     if a LiveView release changes it.
 - **Levels:** `true` prints problem reports, only when something is wrong.
-  `"trace"` will add one line per event and call (piece 3); until then it
-  reports like `true`.
+  `"trace"` also prints the traffic and records measures (below). Only
+  `setDebug` (or the key) gives `"trace"`: following LiveView gives `true`
+  at most, so localhost's default never floods the console.
 - **A report's format** (`reportProblem`): `[Xenia] <category>: island
   "<id>" (adapter "<name>") <what was observed>`, then the effect, then
   the possible causes, offered as possibilities, never as conclusions.
@@ -837,6 +838,43 @@ lifecycle concept (§10).
   already rejects in this case, and an undeclared event keeps its own
   warning. Tests: `test/js/debug.test.js` (15) and `debug_reports.test.js`
   (10), mutation-checked.
+- **The trace (`"trace"`, `console.log` as LiveView's debug lines):** one
+  line per message between an island and the server, with the payload's
+  shape (`shapeOf`: keys and types, one level, at most 8 keys), never its
+  values, which may be anything the user typed.
+  - An event, when it's pushed, not at each emit: `sent "change" as
+    "chart_changed" {value: string}, after a 300 ms debounce, which
+    replaced 7 earlier emits`. A flush says `early: flushed before its
+    300 ms debounce ended`. One line per push with the count is the
+    spec's "a line per emit" without a line per keystroke.
+  - A shortcut (`sent shortcut "mod+s" as "save"`) and an `on_crash`
+    report (`sent its crash (mount) as "..."`).
+  - A call, once it has its outcome: `replied {options: array(5)}`,
+    `refused: day, room` (the fields, not the messages), or `rejected
+    (...)`, each with its time.
+  - A command, before it runs: `received command "highlight" {index:
+    number}`.
+  - Not in the trace: payload values (an adapter opt-in was in the spec,
+    and isn't built), the event's contract (only the server knows which
+    contract an event uses, §6 "Typed contracts"), and an acknowledgement
+    per event (step 2's single transport).
+- **Measures (`"trace"`):** `performance.measure` as
+  `xenia:<id>:<step>`, shown in Chrome's Performance panel (Timings): the
+  adapter's `mount` until its instance, each `update:<props>` that ran a
+  handler (named after the props it applied), each `command:<name>` and
+  `call:<name>` (the round trip).
+- **The cost with debugging off** (measured 2026-11-18, the installed
+  Chrome through Playwright, the built bundles of pieces 2 and 3, median
+  of 7 runs of 20,000): one `sessionStorage` read per update, event and
+  command, about 0.2 µs; an update went from 0.90 to 1.32 µs, an emit from
+  0.48 to 0.77 µs, against a LiveView patch's median 1.3 ms (§6
+  "Lifecycle integrity"). LiveView reads its own flag the same way, on
+  every debug line and every patch. Tests: `debug_trace.test.js` (16, nine
+  planted mistakes caught), and a browser test in `integrity.test.mjs` on
+  the real LiveView page: an event traced as `{value: string}` with the
+  typed text in no console line, a command's line, and the `mount`,
+  `update:renders` and `command:ping` measures (it fails on a build whose
+  trace prints values).
 
 ### Known contract gaps — found by writing `EXAMPLE_APP.md`
 

@@ -283,6 +283,37 @@ test("D: on localhost, with nothing set, reports follow LiveView's own debugging
   await page.close()
 })
 
+// Stage B, piece 3: "trace" prints the traffic, with the payload's shape and
+// never its values, and records measures for the Performance panel
+// (CLAUDE.md §4 Diagnostics). Set before a reload, so the mounts are measured.
+test("D: with \"trace\", events and commands are traced by shape, and mounts, updates and commands measured", async () => {
+  const { page, problems } = await open()
+  await page.evaluate(() => sessionStorage.setItem("xenia:debug", "trace"))
+  await page.reload()
+  await page.waitForSelector("[data-phx-main].phx-connected")
+  await page.waitForFunction(() => window.__integrity?.events.includes("ready emitter #5"))
+  const lines = []
+  page.on("console", (m) => { if (m.text().startsWith("[Xenia]")) lines.push(m.text()) })
+
+  await emit(page, "emitter", "change", { value: "a secret the user typed" })
+  await page.waitForFunction(() => document.querySelector("#value").textContent.includes("secret"))
+  await page.click("#rerender")
+  await page.click("#ping-victim")
+  await until(page, "ping victim #4")
+
+  const traced = (part) => lines.filter((line) => line.includes(part))
+  assert.match(traced('sent "change"')[0] ?? "", /^\[Xenia\] trace: island "emitter" \(adapter "[^"]+"\) sent "change" as "changed" \{value: string\}$/)
+  assert.equal(traced('received command "ping"').length, 1, lines.join("\n"))
+  assert.match(traced('received command "ping"')[0], /island "victim"/)
+  assert.deepEqual(lines.filter((line) => line.includes("secret")), [], "values never printed")
+
+  const measures = await page.evaluate(() => performance.getEntriesByType("measure").map((m) => m.name))
+  for (const name of ["xenia:emitter:mount", "xenia:stable:update:renders", "xenia:victim:command:ping"])
+    assert.ok(measures.includes(name), `${name} in ${measures.filter((m) => m.startsWith("xenia:")).join(", ")}`)
+  assert.deepEqual(problems, [])
+  await page.close()
+})
+
 // The push gets no reply (category 3), and nothing in the browser says why:
 // LiveView rejoins quietly. The islands stay mounted; the server's fresh
 // assigns arrive as ordinary prop updates.

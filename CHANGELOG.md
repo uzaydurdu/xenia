@@ -13,6 +13,13 @@
   island and event, with the attribute that would bind it, as an info
   message, because leaving an event unbound is often intended. With
   debugging off, nothing changes.
+- **`setDebug("trace")`** also prints a line for every event, call and
+  command between an island and the server: which event, the LiveView
+  event it became, and the keys and types of its data, never the values;
+  for a debounced event, how many emits it replaced; for a call, the reply
+  and how long it took. Each island's mount, prop updates, commands and
+  calls show in the browser's Performance panel as `xenia:<id>:...`. Only
+  `setDebug` turns it on; following LiveView's debugging never does.
 
 ## 0.2.1 (2026-11-07)
 

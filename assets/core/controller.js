@@ -62,7 +62,14 @@
  */
 
 import { readContract, refusedBy, refusedError } from "./contract.js";
-import { reportProblem } from "./debug.js";
+import {
+  measureEnd,
+  measureStart,
+  reportProblem,
+  shapeOf,
+  trace,
+  tracing,
+} from "./debug.js";
 import { isMac, matchShortcut, readShortcuts } from "./shortcuts.js";
 import { decodeProps, changedKeys, jsonEqual } from "./props.js";
 import {
@@ -459,7 +466,7 @@ export class Controller {
 
     // --- Queues ---------------------------------------------------------
     this.commands = []; // commands waiting for a ready instance
-    this.pendingEvents = new Map(); // event name → { timer, serverEvent, payload }
+    this.pendingEvents = new Map(); // event name → { timer, serverEvent, payload, name, debounce, replaced }
 
     // --- Diagnostics (debug.js) ------------------------------------------
     this.reportedUnbound = new Set(); // events already reported as unbound
@@ -705,6 +712,7 @@ export class Controller {
     liveControllers.add(this);
 
     let instance;
+    let started = null; // measureStart(): the "mount" measure (debug.js)
 
     try {
       if (this.unsubscribers.length === 0) {
@@ -724,6 +732,7 @@ export class Controller {
       this.props = props;
       this.mountProps = props;
 
+      started = measureStart();
       instance = await this.adapter.mount(this.el, props, this.ctx);
     } catch (error) {
       if (this.state === State.DESTROYED) return;
@@ -744,6 +753,7 @@ export class Controller {
 
     this.instance = instance;
     this.state = State.MOUNTED;
+    measureEnd(this.hook.el, "mount", started);
 
     // The island is up: the placeholder goes (kept hidden for a retry).
     if (this.loading) this.loading.hidden = true;
@@ -813,11 +823,18 @@ export class Controller {
 
     if (this.state === State.MOUNTING) return;
 
+    const started = measureStart();
+    let dispatched;
     try {
-      this.dispatchChanges(prev, next);
+      dispatched = this.dispatchChanges(prev, next);
     } catch (error) {
       console.error("[Xenia] Adapter update failed:", error);
       this.crash("update", error, () => this.destroy());
+      return;
+    }
+
+    if (dispatched.length > 0) {
+      measureEnd(this.hook.el, `update:${dispatched.join(",")}`, started);
     }
   }
 
@@ -885,6 +902,9 @@ export class Controller {
     if (!serverEvent) return;
 
     const message = String(error?.message ?? error);
+    if (tracing()) {
+      trace(this.hook.el, `sent its crash (${phase}) as "${serverEvent}"`);
+    }
     this.push(serverEvent, { id: this.hook.el.id, phase, message });
   }
 
@@ -947,7 +967,11 @@ export class Controller {
     event.stopPropagation();
 
     this.flushEvents();
-    this.sendEvent(match.event, { shortcut: match.combo });
+    this.sendEvent(
+      match.event,
+      { shortcut: match.combo },
+      { shortcut: match.combo },
+    );
   }
 
   /**
@@ -992,7 +1016,13 @@ export class Controller {
         return;
       }
 
+      const traced = tracing();
+      if (traced) {
+        trace(this.hook.el, `received command "${name}" ${shapeOf(payload)}`);
+      }
+      const started = measureStart(traced);
       handler(this.instance, payload, this.ctx);
+      measureEnd(this.hook.el, `command:${name}`, started);
     } catch (error) {
       console.error("[Xenia] Adapter command failed:", error);
       this.crash("command", error, () => this.destroy());
@@ -1052,24 +1082,28 @@ export class Controller {
       return;
     }
 
-    // A new emit always supersedes a pending one of the same name.
+    // A new emit always supersedes a pending one of the same name. How many
+    // it replaced is only for the trace (debug.js).
     const previous = this.pendingEvents.get(name);
+    let replaced = 0;
     if (previous) {
       clearTimeout(previous.timer);
       this.pendingEvents.delete(name);
+      replaced = previous.replaced + 1;
     }
 
     if (debounce === 0) {
-      this.sendEvent(serverEvent, payload);
+      this.sendEvent(serverEvent, payload, { name });
       return;
     }
 
-    const timer = setTimeout(() => {
+    const event = { serverEvent, payload, name, debounce, replaced };
+    event.timer = setTimeout(() => {
       this.pendingEvents.delete(name);
-      this.sendEvent(serverEvent, payload); // re-checks isAlive()
+      this.sendEvent(serverEvent, payload, event); // re-checks isAlive()
     }, debounce);
 
-    this.pendingEvents.set(name, { timer, serverEvent, payload });
+    this.pendingEvents.set(name, event);
   }
 
   /**
@@ -1192,12 +1226,40 @@ export class Controller {
       callHook = this.callHook();
     }
 
-    const reply = await (callHook ?? this.hook).pushEvent(serverEvent, payload);
+    const traced = tracing();
+    const started = measureStart(traced);
+    const outcome = (text) =>
+      traced && this.traceCall(name, serverEvent, payload, started, text);
+
+    let reply;
+    try {
+      reply = await (callHook ?? this.hook).pushEvent(serverEvent, payload);
+    } catch (error) {
+      outcome(`rejected (${error?.message ?? error})`);
+      throw error;
+    }
+    measureEnd(this.hook.el, `call:${name}`, started);
 
     // typed_event's reply when its contract refused the payload.
-    if (refusedBy(reply)) throw refusedError(name, reply.xenia_refused);
+    if (refusedBy(reply)) {
+      outcome(`refused: ${Object.keys(reply.xenia_refused ?? {}).join(", ")}`);
+      throw refusedError(name, reply.xenia_refused);
+    }
 
+    outcome(`replied ${shapeOf(reply)}`);
     return reply;
+  }
+
+  /** The trace line for a call, once it has its outcome (debug.js). */
+  traceCall(name, serverEvent, payload, started, outcome) {
+    const took =
+      started === null
+        ? ""
+        : ` after ${Math.round(globalThis.performance.now() - started)} ms`;
+    trace(
+      this.hook.el,
+      `call "${name}" as "${serverEvent}" ${shapeOf(payload)}: ${outcome}${took}`,
+    );
   }
 
   /** The XeniaCall hook of this container's call element, if mounted. */
@@ -1225,10 +1287,32 @@ export class Controller {
    *
    * @param {string} serverEvent Phoenix event name.
    * @param {*}      payload     Event data.
+   * @param {object} [origin]    What the trace says about it: the adapter's
+   *   event `name`, or the `shortcut`; its `debounce`, how many emits it
+   *   `replaced`, and whether a flush sent it early (`flushed`).
    */
-  sendEvent(serverEvent, payload) {
+  sendEvent(serverEvent, payload, origin = {}) {
     if (!this.ctx.isAlive()) return;
+    if (tracing()) this.traceEvent(serverEvent, payload, origin);
     this.push(serverEvent, payload);
+  }
+
+  /** The trace line for an event on its way to the server (debug.js). */
+  traceEvent(serverEvent, payload, origin) {
+    const { name, shortcut, debounce, replaced = 0, flushed } = origin;
+    const what = shortcut ? `shortcut "${shortcut}"` : `"${name}"`;
+    let line = `sent ${what} as "${serverEvent}" ${shapeOf(payload)}`;
+
+    if (debounce) {
+      line += flushed
+        ? `, early: flushed before its ${debounce} ms debounce ended`
+        : `, after a ${debounce} ms debounce`;
+    }
+    if (replaced > 0) {
+      line += `, which replaced ${replaced} earlier emit${replaced === 1 ? "" : "s"}`;
+    }
+
+    trace(this.hook.el, line);
   }
 
   /** The transport itself (see sendEvent()), without the liveness check. */
@@ -1285,7 +1369,10 @@ export class Controller {
 
     for (const event of pending) {
       if (!this.ctx.isAlive()) break;
-      this.sendEvent(event.serverEvent, event.payload);
+      this.sendEvent(event.serverEvent, event.payload, {
+        ...event,
+        flushed: true,
+      });
     }
   }
 
@@ -1425,8 +1512,11 @@ export class Controller {
    *
    * @param {object} prev Props the adapter currently reflects.
    * @param {object} next Props to apply.
+   * @returns {string[]} The keys dispatched, for the "update" measure.
    */
   dispatchChanges(prev, next) {
+    const dispatched = [];
+
     for (const key of changedKeys(prev, next)) {
       if (this.state !== State.MOUNTED) break;
       if (this.remountRequested) break;
@@ -1436,7 +1526,10 @@ export class Controller {
       if (superseded) continue;
 
       this.dispatch(key, next[key]);
+      dispatched.push(key);
     }
+
+    return dispatched;
   }
 
   /**

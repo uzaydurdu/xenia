@@ -332,6 +332,7 @@ import { setDebug } from "xenia";
 
 setDebug(true); // on, wherever the page is served from
 setDebug(false); // off, on localhost too
+setDebug("trace"); // on, plus a line for every message (below)
 ```
 
 Or from the browser console, with no code change:
@@ -351,6 +352,21 @@ you want, so this one is an info message, not a warning:
   - a misspelled key: this island binds "change";
   - it's intended: an island sends only the events its page binds.
 ```
+
+`setDebug("trace")` also prints a line for every message between an
+island and the server, with the keys and types of its data, never the
+values. Only `setDebug` turns it on; following LiveView never does:
+
+```text
+[Xenia] trace: island "sales-chart" (adapter "Chart") sent "click" as "bar_clicked" {index: number, label: string}
+[Xenia] trace: island "editor" (adapter "Monaco") sent "change" as "code_changed" {value: string, version: number}, after a 300 ms debounce, which replaced 7 earlier emits
+[Xenia] trace: island "country" (adapter "TomSelect") call "search" as "search_countries" {query: string}: replied {options: array(5)} after 41 ms
+[Xenia] trace: island "sales-chart" (adapter "Chart") received command "highlight" {index: number}
+```
+
+At that level, the browser's Performance panel also shows how long each
+island's mount, prop updates, commands and calls took, as `xenia:<id>:...`
+entries under Timings.
 
 ## What Xenia guarantees, and the tests that prove them
 

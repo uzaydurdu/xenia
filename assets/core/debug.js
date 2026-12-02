@@ -114,3 +114,78 @@ export function describeIsland(el) {
   const adapter = el?.getAttribute?.("data-xenia-adapter");
   return adapter ? `island ${id} (adapter "${adapter}")` : `island ${id}`;
 }
+
+// --- The "trace" level ----------------------------------------------------
+//
+// One line per event and call between an island and the server, and the
+// time each step took, in the browser's Performance panel. Callers check
+// tracing() first, so nothing is built with tracing off.
+
+/** True at the `"trace"` level. */
+export function tracing() {
+  return debugLevel() === "trace";
+}
+
+/** One trace line, with console.log, as LiveView's own debug lines. */
+export function trace(island, message) {
+  console.log(`[Xenia] trace: ${describeIsland(island)} ${message}`);
+}
+
+/**
+ * A payload's shape for a trace line: its keys and the type of each, one
+ * level deep. Never the values, which may be anything the user typed.
+ *
+ *   shapeOf({ value: "secret", rows: [1, 2] }) // '{value: string, rows: array(2)}'
+ */
+export function shapeOf(value) {
+  if (!isObject(value)) return typeName(value);
+
+  const keys = Object.keys(value);
+  const shown = keys
+    .slice(0, MAX_KEYS)
+    .map((key) => `${key}: ${typeName(value[key])}`);
+  if (keys.length > MAX_KEYS) shown.push(`… ${keys.length - MAX_KEYS} more`);
+  return `{${shown.join(", ")}}`;
+}
+
+const MAX_KEYS = 8;
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function typeName(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return `array(${value.length})`;
+  return typeof value;
+}
+
+/**
+ * The start of a measured step, or null when not tracing. Pass it back to
+ * measureEnd(). A caller that already asked tracing() passes the answer,
+ * so the switch is read once per step.
+ *
+ * @param {boolean} [traced]
+ * @returns {number | null}
+ */
+export function measureStart(traced = tracing()) {
+  return traced ? (globalThis.performance?.now?.() ?? null) : null;
+}
+
+/**
+ * Records the step as `xenia:<id>:<step>` with `performance.measure`, so it
+ * shows in the browser's Performance panel (Timings). Does nothing when
+ * measureStart() returned null. Never throws.
+ */
+export function measureEnd(island, step, start) {
+  if (start === null || start === undefined) return;
+
+  try {
+    globalThis.performance.measure(`xenia:${island?.id ?? ""}:${step}`, {
+      start,
+      end: globalThis.performance.now(),
+    });
+  } catch {
+    // A browser without measure(name, { start, end }): no measure.
+  }
+}
