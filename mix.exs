@@ -159,7 +159,8 @@ defmodule Xenia.MixProject do
       links: %{
         "GitHub" => @source_url,
         "Changelog" => "https://hexdocs.pm/xenia/changelog.html",
-        "Author" => "https://www.uzaydurdu.com/"
+        "Author" => "https://www.uzaydurdu.com/",
+        "Sponsor" => "https://github.com/sponsors/uzaydurdu"
       },
       description:
         "Any JavaScript library in a Phoenix LiveView page: a small adapter per library, and " <>
