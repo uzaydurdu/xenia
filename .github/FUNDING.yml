@@ -1,0 +1,4 @@
+# The "Sponsor" button on the repository page. GitHub reads this file from
+# the default branch (main), once Settings → General → Features →
+# Sponsorships is on.
+github: [uzaydurdu]
