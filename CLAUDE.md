@@ -955,13 +955,22 @@ lifecycle concept (§10).
     server streams its log there (`📡`, §6 "Code splitting"). That page
     gives its event a new name per visit, because of the once-per-server
     rule.
-  - **The stream needs Phoenix's file watcher** (found 2026-12-08, when
-    this test failed in 0.3.0's first CI run, and only there):
-    `phoenix_live_reload` 1.7.0's channel refuses to join while the
-    watcher isn't running ("live reload backend not running"), and on
-    Linux the watcher needs `inotify-tools`, which CI's browser jobs now
-    install. Reproduced on macOS by pointing
-    `FILESYSTEM_FSMAC_EXECUTABLE_FILE` at a missing file.
+  - **The stream needs two things** (found 2026-12-08/09, when this test
+    failed in 0.3.0's CI runs, and only there):
+    - **Phoenix's file watcher.** `phoenix_live_reload` 1.7.0's channel
+      refuses to join while it isn't running ("live reload backend not
+      running"); on Linux it needs `inotify-tools`, which CI's browser
+      jobs now install. Reproduced on macOS by pointing
+      `FILESYSTEM_FSMAC_EXECUTABLE_FILE` at a missing file.
+    - **A listener in time.** The reloader frame dispatches
+      `phx:live_reload:attached` once, when its socket opens, and app.js
+      calls `enableServerLogs()` only if its listener was already there.
+      app.js is a module and can load later: on CI it did every time
+      (with `inotify-tools` installed, still no `📡` line), and locally
+      one of two runs streamed nothing. With app.js delayed by 1 s, never.
+      The test adds the listener itself in an init script
+      (`open({ serverLogs: true })`); with app.js 1 s late, the old test
+      fails and the new one passes.
 - **The guide:** `guides/troubleshooting.md` ("When an island
   misbehaves"), one section per category, starting from what the user
   sees. The example: `/debugging`, one deliberate mistake per section
@@ -2057,7 +2066,9 @@ The worker profile has no splitting; the workers come out standalone (no
   marked `📡`, including the Notifications example's deliberate error. 13
   browser tests failed on that until their console checks skipped `📡`
   messages (`examples/assets/e2e/console.mjs`). Then 52/52 on macOS and in
-  Linux Chromium.
+  Linux Chromium. (Corrected 2026-12-09: "in time" isn't guaranteed. It's
+  a race the split build usually wins locally and lost on CI every time;
+  §4 Diagnostics, "Stale state", the test note.)
 - **A running dev server keeps its old esbuild config.** Its watcher
   rewrote `app.js` in the old format. Restart `mix phx.server` after
   changing the esbuild profiles.

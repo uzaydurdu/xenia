@@ -18,7 +18,7 @@ let browser
 before(async () => { browser = await chromium.launch() })
 after(async () => { await browser?.close() })
 
-async function open() {
+async function open({ serverLogs = false } = {}) {
   const page = await browser.newPage()
   const problems = []
   const consoleLines = []
@@ -29,6 +29,14 @@ async function open() {
   })
   // On, whatever LiveView does: the test doesn't rely on the localhost default.
   await page.addInitScript(() => sessionStorage.setItem("xenia:debug", "true"))
+  if (serverLogs) {
+    // Phoenix's live-reload frame announces itself once, when its socket
+    // opens, and app.js turns the server's log stream on only if it was
+    // already listening. app.js is a module and can load after the frame (on
+    // CI it did every time), so the test listens from before the page loads.
+    await page.addInitScript(() =>
+      window.addEventListener("phx:live_reload:attached", ({ detail }) => detail.enableServerLogs()))
+  }
   await page.goto(BASE + "/debugging")
   await page.waitForSelector("[data-phx-main].phx-connected")
   await page.waitForSelector("#unbound button")
@@ -101,7 +109,7 @@ test("an island removed by other JavaScript is reported as a cleanup gap, and co
 })
 
 test("an event that changes no assigns is reported by Xenia.EventLog on the server", async () => {
-  const { page, consoleLines } = await open()
+  const { page, consoleLines } = await open({ serverLogs: true })
 
   await page.click("#change-nothing")
   // Phoenix's dev server streams its log into the console, marked 📡, but
