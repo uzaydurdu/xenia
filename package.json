@@ -77,6 +77,10 @@
     "./xterm": {
       "types": "./priv/types/xterm.d.ts",
       "default": "./priv/static/xenia-xterm.esm.js"
+    },
+    "./testing": {
+      "types": "./priv/types/testing.d.ts",
+      "default": "./priv/static/xenia-testing.esm.js"
     }
   },
   "peerDependencies": {

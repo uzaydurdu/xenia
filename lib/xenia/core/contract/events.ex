@@ -1,9 +1,37 @@
 defmodule Xenia.Contract.Events do
-  @moduledoc false
-  # Experimental (0.3.0, typed contracts, step 2): typed event handlers
-  # for a LiveView. A contract casts the payload before your function
-  # sees it.
+  @moduledoc """
+  Typed event handlers for a LiveView: a `Xenia.Contract` casts an event's
+  payload before your function sees it.
 
+      use Xenia.Contract.Events
+
+      @booking Xenia.Contract.new([day: :date, room: {:enum, [:single, :double]}],
+                 required: [:day]
+               )
+
+      typed_event "check_room", @booking, :check_room
+
+      defp check_room(%{day: day, room: room}, socket) do
+        # day is a Date, room an atom
+        {:reply, %{available: room == :double}, socket}
+      end
+
+  `typed_event/3` defines a `handle_event/3` clause for the event. The
+  function gets the cast payload (atom keys) and the socket, and returns
+  what `handle_event/3` returns.
+
+  A payload the contract refuses never reaches the function:
+
+    * the server logs it, with the fields and the reasons;
+    * the event gets the reply `%{xenia_refused: %{"day" => "can't be blank"}}`,
+      so an adapter's `ctx.call` rejects with an error whose `refused` holds
+      those reasons. A plain `ctx.emit` ignores replies.
+
+  Fields the contract doesn't declare are ignored, and logged at debug
+  level, so a misspelled field (`"gusts"`) shows up in development.
+  """
+
+  @doc false
   defmacro __using__(_opts) do
     quote do
       import Xenia.Contract.Events, only: [typed_event: 3]
@@ -11,6 +39,11 @@ defmodule Xenia.Contract.Events do
     end
   end
 
+  @doc """
+  Defines `handle_event(name, params, socket)`: casts `params` with
+  `contract`, then calls the private or public function `callback/2` with
+  the result and the socket.
+  """
   defmacro typed_event(name, contract, callback) when is_binary(name) and is_atom(callback) do
     quote do
       @impl true

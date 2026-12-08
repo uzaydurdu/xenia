@@ -3,8 +3,10 @@ defmodule XeniaExamplesWeb.App.LargeDataPage do
   `/large-data`: the same series in two charts, 100 points at first, up
   to 10,000.
 
-    * The left chart gets it as a prop, `data`: every change resends the
-      whole series, even when only `type` changed.
+    * The left chart gets it as a prop, `data`: a new point resends the
+      whole series. `<.chartjs>` is a declared tag, so since Xenia 0.3.0
+      each prop is its own attribute, and a change to `type` sends `type`
+      alone.
     * The right chart gets it by commands (`liveChart` in
       `assets/js/islands/chartjs.js`): the whole series once, when the chart
       says `ready`, then only what changed.
@@ -57,22 +59,25 @@ defmodule XeniaExamplesWeb.App.LargeDataPage do
     {:noreply,
      socket
      |> Xenia.push_to("by-command", "append_points", args)
-     |> assign(sent: %{prop: prop_size(socket.assigns), command: json_size(args)})}
+     |> assign(sent: %{prop: data_size(socket.assigns), command: json_size(args)})}
   end
 
-  # Only `type` changes, but it's in the same props as `data`: the left
-  # chart gets everything again. The right chart's props are just `type`
-  # and `options`.
+  # Only `type` changes. The left chart is a declared tag, one attribute per
+  # prop, so it gets `type` alone (before Xenia 0.3.0, its `data` too). The
+  # right chart's props, one `<.xenia props={...}>` map, are sent whole:
+  # `type`, `options` and an empty `data`.
   def handle_event("switch_type", _params, socket) do
     socket = update(socket, :type, &if(&1 == "line", do: "bar", else: "line"))
     command_props = %{type: socket.assigns.type, options: @options, data: @empty}
 
     {:noreply,
-     assign(socket, sent: %{prop: prop_size(socket.assigns), command: json_size(command_props)})}
+     assign(socket,
+       sent: %{prop: json_size(socket.assigns.type), command: json_size(command_props)}
+     )}
   end
 
-  # A new series: the left chart gets it as its props, the right one as
-  # one replace_points command. Either way, the whole series.
+  # A new series: the left chart gets it as its `data` prop, the right one
+  # as one replace_points command. Either way, the whole series.
   def handle_event("set_size", %{"points" => points}, socket) do
     size = Enum.find(@sizes, hd(@sizes), &(Integer.to_string(&1) == points))
     socket = assign_series(socket, size)
@@ -81,7 +86,7 @@ defmodule XeniaExamplesWeb.App.LargeDataPage do
     {:noreply,
      socket
      |> Xenia.push_to("by-command", "replace_points", args)
-     |> assign(sent: %{prop: prop_size(socket.assigns), command: json_size(args)})}
+     |> assign(sent: %{prop: data_size(socket.assigns), command: json_size(args)})}
   end
 
   # The right chart started (or its LiveView reconnected): send the series once.
@@ -163,14 +168,10 @@ defmodule XeniaExamplesWeb.App.LargeDataPage do
   defp reading(label),
     do: Float.round(50 + 15 * :math.sin(label / 1500) + 10 * :math.sin(label / 12), 2)
 
-  # About what LiveView sends for the left chart: its props, encoded.
-  defp prop_size(assigns) do
-    json_size(%{
-      type: assigns.type,
-      data: series(assigns.labels, assigns.values),
-      options: @options
-    })
-  end
+  # About what LiveView sends for the left chart when its data changes: its
+  # `data` attribute, encoded. The other props didn't change, so they
+  # aren't sent.
+  defp data_size(assigns), do: json_size(series(assigns.labels, assigns.values))
 
   defp json_size(term), do: term |> Jason.encode!() |> byte_size()
 

@@ -1,7 +1,7 @@
 defmodule Xenia.MixProject do
   use Mix.Project
 
-  @version "0.2.1"
+  @version "0.3.0"
   @source_url "https://github.com/uzaydurdu/xenia"
 
   def project do
@@ -36,14 +36,17 @@ defmodule Xenia.MixProject do
       {:surface, "~> 0.12", only: :test},
       {:esbuild, "~> 0.10", only: :dev, runtime: false},
       {:ex_doc, "~> 0.38", only: :dev, runtime: false},
-      # Typed contracts (Xenia.Contract, experimental) cast with Ecto, when the
+      # Typed contracts (Xenia.Contract) cast with Ecto, when the
       # app has it; apps without Ecto never call it.
       {:ecto, "~> 3.12", optional: true},
       {:phoenix, "~> 1.8"},
       {:phoenix_live_view, "~> 1.2"},
       # Xenia.Component encodes props as JSON at render time. Phoenix and
       # LiveView only list Jason as optional, so Xenia depends on it directly.
-      {:jason, "~> 1.4"}
+      {:jason, "~> 1.4"},
+      # Xenia.EventLog listens to LiveView's handle_event telemetry event.
+      # Every Phoenix app already has it; Xenia calls it, so declares it.
+      {:telemetry, "~> 1.0"}
     ]
   end
 
@@ -82,7 +85,8 @@ defmodule Xenia.MixProject do
            ] ++
              Enum.map(
                ~w(flatpickr shoelace-rating sortablejs tom-select leaflet tabulator ag-grid
-                  fullcalendar xterm monaco-diff tiptap uppy wavesurfer wavesurfer-multitrack d3),
+                  fullcalendar xterm monaco-diff tiptap uppy wavesurfer wavesurfer-multitrack d3
+                  testing),
                &"priv/static/xenia-#{&1}.esm.js"
              )
 
@@ -183,6 +187,7 @@ defmodule Xenia.MixProject do
         "README.md",
         "guides/wrapping-a-library.md",
         "guides/ownership-boundary.md",
+        "guides/troubleshooting.md",
         "guides/app-folder.md",
         "guides/icons-notifications-languages.md",
         "CHANGELOG.md": [title: "Changelog"]
@@ -196,6 +201,9 @@ defmodule Xenia.MixProject do
           Xenia.Components,
           Xenia.Provider,
           Xenia.Shortcuts,
+          Xenia.Contract,
+          Xenia.Contract.Events,
+          Xenia.EventLog,
           Xenia.Test
         ],
         "App folder: pages from folders": [

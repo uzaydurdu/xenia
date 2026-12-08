@@ -7,6 +7,7 @@ import Config
 #   priv/static/xenia-monaco.esm.js   "xenia/monaco"   the Monaco adapter
 #   priv/static/xenia-chartjs.esm.js  "xenia/chartjs"  the Chart.js adapter
 #   priv/static/xenia-<name>.esm.js   "xenia/<name>"   each other official adapter
+#   priv/static/xenia-testing.esm.js  "xenia/testing"  mountAdapter, for adapter tests
 # None imports a library: apps pass it with `load` to the adapter's factory.
 if config_env() == :dev do
   config :esbuild,
@@ -31,6 +32,7 @@ if config_env() == :dev do
         xenia-wavesurfer=assets/wavesurfer.js
         xenia-wavesurfer-multitrack=assets/wavesurfer-multitrack.js
         xenia-d3=assets/d3.js
+        xenia-testing=assets/testing.js
         --bundle
         --format=esm
         --target=es2022

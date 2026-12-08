@@ -1,6 +1,45 @@
 defmodule Xenia.Contract do
-  @moduledoc false
-  # Experimental (0.3.0, typed contracts, step 1). Not public API yet.
+  @moduledoc """
+  One declaration of the fields that cross between Elixir and JavaScript,
+  used in both directions.
+
+  Without a contract, every island converts values by hand: a `Date` sent
+  as a prop has to become a string, the `"3"` a form sends back has to
+  become a number again, and an event's `"2026-11-07"` has to be parsed
+  before the LiveView can use it. A contract says once what each field is,
+  with Ecto types, and Xenia does the converting:
+
+      @booking Xenia.Contract.new(
+                 [day: :date, guests: :integer, room: {:enum, [:single, :double]}],
+                 required: [:day]
+               )
+
+  | Direction | Where | What happens |
+  |---|---|---|
+  | Props, Elixir → JavaScript | `contract:` on a declared tag, or `<.xenia contract={...}>` | the props it declares are dumped (`dump/2`): `~D[2026-11-07]` becomes `"2026-11-07"`, `:double` becomes `"double"`; a form's `"3"` is cast first, so it arrives as the number 3 |
+  | A description, for the adapter | the same tag | `data-xenia-contract`, read in JavaScript as `ctx.contract`: build a `<select>` from `ctx.contract.room.values` instead of listing the rooms again |
+  | Events and calls, JavaScript → Elixir | `typed_event/3` (`Xenia.Contract.Events`) | the payload is cast (`cast/2`) before your function sees it, or refused with the reasons |
+
+  On a declared tag:
+
+      use Xenia.Components
+
+      component :room_picker, adapter: "RoomPicker", contract: @booking do
+        prop :day, :any
+        prop :room, :any
+        event :check
+      end
+
+  Ecto does the casting, so the app needs it (`{:ecto, "~> 3.12"}`); a
+  Phoenix app usually has it. An Ecto schema works too, with the fields that
+  cross to JavaScript listed, so nothing else is exposed:
+
+      Xenia.Contract.new(MyApp.Booking, only: [:day, :guests, :room])
+
+  Integers beyond ±(2^53 - 1) are refused both ways: JavaScript numbers
+  can't hold them exactly. Send such ids as strings.
+  """
+
   # A keyword list of Ecto types, or an Ecto schema with the fields listed
   # in `only:` (schema fields reach JavaScript only when selected).
 
@@ -17,9 +56,18 @@ defmodule Xenia.Contract do
   Builds a contract from a keyword list of Ecto types, or from an Ecto schema
   and the fields that cross to JavaScript (`only:`).
 
-  Options: `only:` (required for a schema), `required:` (fields that must be
-  present when casting), and `normalize:` (a function that reshapes the
-  incoming params before they're cast).
+  Options:
+
+    * `only:` the schema's fields that cross to JavaScript (required for a
+      schema);
+    * `required:` fields that must be present when casting;
+    * `normalize:` a function that reshapes the incoming params before
+      they're cast. In a contract kept in a module attribute, write it as
+      `&MyModule.fun/1`: a module attribute can't hold an anonymous `fn`.
+
+  Types are Ecto's (`:string`, `:integer`, `:date`, `{:array, :string}`,
+  a custom `Ecto.Type`, ...), plus `{:enum, values}`, which is `Ecto.Enum`:
+  an unknown value is an error, and no atom is created for it.
 
       iex> contract = Xenia.Contract.new(day: :date, room: {:enum, [:single, :double]})
       iex> Xenia.Contract.types(contract).day

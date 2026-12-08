@@ -1,4 +1,4 @@
-// /contracts: typed contracts (experimental, 0.3.0) in a real browser.
+// /contracts: typed contracts (0.3.0) in a real browser.
 // - a typed form field: the "3" phx-change sends back arrives as the number 3;
 // - ctx.contract: the room select is built from the contract's enum values;
 // - ctx.call against a typed_event: a valid payload gets the reply, a

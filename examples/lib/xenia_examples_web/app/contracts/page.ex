@@ -1,6 +1,6 @@
 defmodule XeniaExamplesWeb.App.ContractsPage do
   @moduledoc """
-  `/contracts`: typed contracts (experimental, coming in 0.3.0).
+  `/contracts`: typed contracts (`Xenia.Contract`, since 0.3.0).
 
   One declaration of the fields that cross between Elixir and JavaScript.
   The server dumps the props it sends with it, and casts what an island
@@ -58,9 +58,7 @@ defmodule XeniaExamplesWeb.App.ContractsPage do
   @impl true
   def render(assigns) do
     ~H"""
-    <h1 class="text-2xl font-semibold">
-      Typed contracts <span class="badge badge-outline align-middle">experimental</span>
-    </h1>
+    <h1 class="text-2xl font-semibold">Typed contracts</h1>
     <p>
       One declaration of the fields that cross between Elixir and JavaScript. The server dumps the props it sends with it, and casts what an island sends back.
     </p>

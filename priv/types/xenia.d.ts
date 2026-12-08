@@ -33,7 +33,7 @@ export interface LiveViewHook {
 /** The payload argument: optional when the event's payload may be undefined. */
 type PayloadArgs<Payload> = undefined extends Payload ? [payload?: Payload] : [payload: Payload];
 
-/** Experimental (0.3.0): one field of a contract, as Xenia.Contract.metadata/1 describes it. */
+/** One field of a contract, as Xenia.Contract.metadata/1 describes it (0.3.0). */
 export interface ContractField {
   /** An Ecto type's name ("integer", "date", ...), "enum", "array", or "custom". */
   readonly type: string;
@@ -44,7 +44,7 @@ export interface ContractField {
   readonly required?: true;
 }
 
-/** Experimental (0.3.0): a contract's fields by name. */
+/** A contract's fields by name (0.3.0). */
 export type ContractDescription = { readonly [field: string]: ContractField };
 
 /**
@@ -65,7 +65,7 @@ export interface Ctx<Events extends Record<string, any> = Record<string, any>> {
    */
   readonly signal: AbortSignal;
   /**
-   * Experimental (0.3.0): the island's contract, from `data-xenia-contract`,
+   * The island's contract (0.3.0), from `data-xenia-contract`,
    * or null without one. Frozen; islands of one tag share it.
    */
   readonly contract: ContractDescription | null;

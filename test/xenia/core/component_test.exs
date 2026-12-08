@@ -35,8 +35,9 @@ defmodule Xenia.ComponentTest do
 
   describe "the container" do
     # The JS core finds the container by its hook and owns everything inside
-    # it, so the server renders exactly one empty element.
-    test "is one empty div with the id, the hook and phx-update=ignore" do
+    # it, so the server renders one element with nothing in it but the hidden
+    # element events are pushed from.
+    test "is one div with the id, the hook and phx-update=ignore" do
       assigns = %{}
 
       html =
@@ -56,12 +57,10 @@ defmodule Xenia.ComponentTest do
       assert attr(element, "data-xenia-adapter") == "Monaco"
 
       # The core appends its own mount element; nothing server-rendered may
-      # sit next to it.
+      # sit next to it but the hidden XeniaCall span (see "the call element").
       # (child_nodes, not query("*"): LazyHTML's query matches the element itself.)
-      assert element
-             |> LazyHTML.child_nodes()
-             |> LazyHTML.tag()
-             |> Enum.empty?()
+      assert element |> LazyHTML.child_nodes() |> LazyHTML.tag() == ["span"]
+      assert element |> LazyHTML.query("span[data-xenia-call]") |> Enum.count() == 1
     end
 
     # The core always reads both attributes. Rendering "{}" rather than
@@ -391,8 +390,9 @@ defmodule Xenia.ComponentTest do
   end
 
   describe "the call element" do
-    # ctx.call pushes from a hidden XeniaCall hook inside the container, so
-    # LiveView locks it instead of the container (CLAUDE.md §6, M5 findings).
+    # Events and calls are pushed from a hidden XeniaCall hook inside the
+    # container, so LiveView locks it instead of the container (CLAUDE.md
+    # §6, M5 findings).
     test "is rendered when the page binds an event" do
       assigns = %{}
 
@@ -408,7 +408,10 @@ defmodule Xenia.ComponentTest do
       assert LazyHTML.attribute(span, "hidden") == [""]
     end
 
-    test "is left out when nothing is bound, since a call needs a binding" do
+    # LiveView never adds children to an ignored container after the first
+    # render, so an island whose page binds an event only later, or that
+    # sends only shortcuts or crash reports, still needs it from the start.
+    test "is rendered when nothing is bound too" do
       assigns = %{}
 
       doc =
@@ -417,7 +420,7 @@ defmodule Xenia.ComponentTest do
         """)
         |> LazyHTML.from_fragment()
 
-      assert Enum.count(LazyHTML.query(doc, "[data-xenia-call]")) == 0
+      assert doc |> LazyHTML.query("#picker > [data-xenia-call]") |> Enum.count() == 1
     end
   end
 

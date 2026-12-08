@@ -121,25 +121,28 @@ test("B: an id that changes on every render remounts; a stable id updates; one m
   await page.close()
 })
 
-test("C: a root removed by outside JavaScript: its controller lives until navigation, then is destroyed once", async () => {
+// Category 6, cleanup gap. Before 0.3.0 the removed root's controller
+// lived, with its library's listener, until the next navigation. Since Stage
+// D, a microtask after the next patch's phx:update releases it.
+test("C: a root removed by outside JavaScript is destroyed once the next patch settles, and once only", async () => {
   const { page, problems, cdp } = await open()
   const listeners = await keydownListeners(cdp)
 
   await page.evaluate(() => document.getElementById("victim").remove())
   await page.click("#rerender")
   await until(page, "mount-microtask victim #7")
+  await until(page, "destroy victim #4 (1)")
 
-  // Today: no destroy for the removed root, so its library keeps its
-  // listener, and the next render mounts a second instance with its id.
-  assert.ok(!(await events(page)).some((e) => e.startsWith("destroy victim #4")))
-  assert.deepEqual(await alive(page).then((a) => a.filter((n) => n.startsWith("victim"))), ["victim #4", "victim #7"])
-  assert.ok((await hooks(page)).includes("victim (detached)"))
-  assert.equal(await keydownListeners(cdp), listeners + 1)
+  // Its library's listener went with it; the server's render put a new
+  // instance in its place.
+  assert.deepEqual(await alive(page).then((a) => a.filter((n) => n.startsWith("victim"))), ["victim #7"])
+  assert.ok(!(await hooks(page)).includes("victim (detached)"), "no Xenia hook left on the detached root")
+  assert.equal(await keydownListeners(cdp), listeners)
 
-  // Navigation destroys every hook, the detached one too, each once.
+  // Navigation destroys the rest, each once: nothing twice.
   await page.click("#sidebar a[href='/chart']")
   await page.waitForURL(BASE + "/chart")
-  await until(page, "destroy victim #4 (1)")
+  await until(page, "destroy victim #7 (1)")
   const destroys = (await events(page)).filter((e) => e.startsWith("destroy "))
   assert.ok(destroys.every((e) => e.endsWith("(1)")), destroys.join("\n"))
   assert.deepEqual(await alive(page), [])
@@ -149,20 +152,25 @@ test("C: a root removed by outside JavaScript: its controller lives until naviga
   await page.close()
 })
 
-test("C: a root removed by outside JavaScript is cleaned up once the patch settles",
-  { todo: "Stage D: the controller is only destroyed at the next navigation" },
-  async () => {
-    const { page, cdp } = await open()
-    const listeners = await keydownListeners(cdp)
+test("C: with debugging on, the release is reported as a cleanup gap", async () => {
+  const { page, problems } = await open()
+  await page.evaluate(() => sessionStorage.setItem("xenia:debug", "true"))
+  await page.reload()
+  await page.waitForSelector("[data-phx-main].phx-connected")
+  await page.waitForFunction(() => window.__integrity?.events.includes("ready emitter #5"))
+  const warnings = []
+  page.on("console", (m) => { if (m.type() === "warning") warnings.push(m.text()) })
 
-    await page.evaluate(() => document.getElementById("victim").remove())
-    await page.click("#rerender")
-    await until(page, "mount-microtask victim #7")
+  await page.evaluate(() => document.getElementById("victim").remove())
+  await page.click("#rerender")
+  await until(page, "destroy victim #4 (1)")
 
-    assert.ok((await events(page)).includes("destroy victim #4 (1)"))
-    assert.equal(await keydownListeners(cdp), listeners)
-    await page.close()
-  })
+  const reports = warnings.filter((m) => m.includes("cleanup gap"))
+  assert.equal(reports.length, 1, warnings.join("\n"))
+  assert.match(reports[0], /^\[Xenia\] cleanup gap: island "victim" \(adapter "[^"]+"\) was removed from the page by JavaScript outside LiveView\./)
+  assert.deepEqual(problems, [])
+  await page.close()
+})
 
 // Fixed in 0.2.1: Controller.command() runs only for a root in the page.
 test("C: a command reaches only the current instance for its id (CLAUDE.md §4 Commands)",
@@ -302,13 +310,15 @@ test("D: with \"trace\", events and commands are traced by shape, and mounts, up
   await until(page, "ping victim #4")
 
   const traced = (part) => lines.filter((line) => line.includes(part))
-  assert.match(traced('sent "change"')[0] ?? "", /^\[Xenia\] trace: island "emitter" \(adapter "[^"]+"\) sent "change" as "changed" \{value: string\}$/)
+  // One line per event once the server has acknowledged it (one transport, 0.3.0).
+  await page.waitForFunction(() => performance.getEntriesByName("xenia:emitter:event:change").length > 0)
+  assert.match(traced('sent "change"')[0] ?? "", /^\[Xenia\] trace: island "emitter" \(adapter "[^"]+"\) sent "change" as "changed" \{value: string\}: acknowledged after \d+ ms$/)
   assert.equal(traced('received command "ping"').length, 1, lines.join("\n"))
   assert.match(traced('received command "ping"')[0], /island "victim"/)
   assert.deepEqual(lines.filter((line) => line.includes("secret")), [], "values never printed")
 
   const measures = await page.evaluate(() => performance.getEntriesByType("measure").map((m) => m.name))
-  for (const name of ["xenia:emitter:mount", "xenia:stable:update:renders", "xenia:victim:command:ping"])
+  for (const name of ["xenia:emitter:mount", "xenia:emitter:event:change", "xenia:stable:update:renders", "xenia:victim:command:ping"])
     assert.ok(measures.includes(name), `${name} in ${measures.filter((m) => m.startsWith("xenia:")).join(", ")}`)
   assert.deepEqual(problems, [])
   await page.close()
@@ -411,6 +421,39 @@ test("D: an event with no handle_event clause crashes the LiveView; it rejoins, 
     assert.ok(!log.some((e) => e.startsWith(`mount ${id} `) || e.startsWith(`destroy ${id} `)), log.join("\n"))
   }
 
+  assert.deepEqual(problems, [])
+  await page.close()
+})
+
+// Category 3 since 0.3.0's one transport: every event is pushed from the
+// XeniaCall element, whose pushEvent tells Xenia whether the server
+// acknowledged it. The crash above was silent; with debugging on, Xenia now
+// reports the event the server never acknowledged, at once (the hook's
+// disconnected()), and acknowledged events stay quiet.
+test("D: with debugging on, the event that crashed the LiveView is reported as unacknowledged", async () => {
+  const { page, problems } = await open()
+  await page.evaluate(() => sessionStorage.setItem("xenia:debug", "true"))
+  await page.reload()
+  await page.waitForSelector("[data-phx-main].phx-connected")
+  await page.waitForFunction(() => window.__integrity?.events.includes("ready emitter #5"))
+  const warnings = []
+  page.on("console", (m) => { if (m.type() === "warning") warnings.push(m.text()) })
+  const reports = () => warnings.filter((m) => m.includes("unacknowledged event"))
+
+  await emit(page, "emitter", "change", { value: "x" })
+  await page.waitForSelector("#has-value")
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)))
+  assert.deepEqual(reports(), [], "an acknowledged event is quiet")
+
+  await emit(page, "emitter", "broken", { value: 1 })
+  for (const deadline = Date.now() + 5000; !reports().length && Date.now() < deadline; )
+    await page.waitForTimeout(50)
+  await page.waitForSelector("[data-phx-main].phx-connected") // rejoined
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)))
+
+  assert.equal(reports().length, 1, warnings.join("\n"))
+  assert.match(reports()[0], /^\[Xenia\] unacknowledged event: island "emitter" \(adapter "[^"]+"\) sent "broken" \(sent as "[^"]+"\), but the server never acknowledged it \(its LiveView disconnected or crashed before replying\)/)
+  assert.match(reports()[0], /no handle_event clause for/)
   assert.deepEqual(problems, [])
   await page.close()
 })

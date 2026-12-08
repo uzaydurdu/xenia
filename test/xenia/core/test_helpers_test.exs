@@ -77,7 +77,7 @@ defmodule Xenia.TestHelpersTest do
       end
 
       assert_raise ArgumentError,
-                   ~r/"not-an-island" has no data-xenia-props: is it a Xenia island\?/,
+                   ~r/"not-an-island" is not a Xenia island: it has no data-xenia-adapter/,
                    fn ->
                      xenia_props(view, "not-an-island")
                    end

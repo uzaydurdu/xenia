@@ -1,5 +1,5 @@
 /**
- * Typed contracts, the browser side (experimental, 0.3.0).
+ * Typed contracts, the browser side (0.3.0).
  *
  * The server renders an island's contract as `data-xenia-contract`
  * (Xenia.Contract.metadata/1). Adapters read it as `ctx.contract`, e.g. to

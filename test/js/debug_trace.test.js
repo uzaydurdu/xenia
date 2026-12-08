@@ -142,16 +142,49 @@ test("at true, problem reports only: no trace lines and no measures", async (t) 
 // EVENTS
 // -----------------------------------------------------------------------------
 
-test("an event: the adapter's name, the Phoenix event, the payload's shape", async (t) => {
+// One line per event once the server has answered (one transport, 0.3.0),
+// as for a call.
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+const ACK = ": acknowledged after \\d+ ms$";
+
+test("an event: the adapter's name, the Phoenix event, the payload's shape, and its acknowledgement", async (t) => {
   setDebug("trace");
   const { ctx, pushes } = await island(t);
 
   ctx.emit("click", { index: 2, label: "secret" });
+  assert.deepEqual(traces(), [], "printed once the server answers");
+  await settled();
 
-  assert.deepEqual(traces(), [
-    '[Xenia] trace: island "sales" (adapter "Chart") sent "click" as "bar_clicked" {index: number, label: string}',
-  ]);
+  assert.equal(traces().length, 1);
+  assert.match(
+    traces()[0],
+    new RegExp(
+      '^\\[Xenia\\] trace: island "sales" \\(adapter "Chart"\\) sent "click" as "bar_clicked" \\{index: number, label: string\\}' +
+        ACK,
+    ),
+  );
   assert.equal(pushes.length, 1, "still sent");
+  assert.ok(
+    measures().includes("xenia:sales:event:click"),
+    "the round trip is measured",
+  );
+});
+
+test("an event the server didn't acknowledge: rejected, with LiveView's reason", async (t) => {
+  setDebug("trace");
+  const { ctx } = await island(t, {
+    reply: () =>
+      Promise.reject(new Error("Failed to push hook event: push timeout")),
+  });
+
+  ctx.emit("click", { index: 2 });
+  await settled();
+
+  assert.equal(traces().length, 1);
+  assert.match(
+    traces()[0],
+    /sent "click" as "bar_clicked" \{index: number\}: rejected \(Failed to push hook event: push timeout\) after \d+ ms$/,
+  );
 });
 
 test("a value never appears in a trace line", async (t) => {
@@ -160,6 +193,7 @@ test("a value never appears in a trace line", async (t) => {
 
   ctx.emit("click", { password: "hunter2" });
   await ctx.call("search", { query: "hunter2" });
+  await settled();
 
   assert.equal(traces().length, 2);
   for (const line of traces()) assert.doesNotMatch(line, /hunter2/);
@@ -176,10 +210,16 @@ test("a debounced event: one line when it's sent, counting the emits it replaced
   assert.deepEqual(traces(), [], "nothing until it's sent");
 
   t.mock.timers.tick(50);
+  await settled();
 
-  assert.deepEqual(traces(), [
-    '[Xenia] trace: island "sales" (adapter "Chart") sent "change" as "chart_changed" {value: string}, after a 50 ms debounce, which replaced 2 earlier emits',
-  ]);
+  assert.equal(traces().length, 1);
+  assert.match(
+    traces()[0],
+    new RegExp(
+      'sent "change" as "chart_changed" \\{value: string\\}, after a 50 ms debounce, which replaced 2 earlier emits' +
+        ACK,
+    ),
+  );
   assert.deepEqual(pushes, [["chart_changed", { value: "abc" }]]);
 });
 
@@ -190,11 +230,15 @@ test("a debounced event flushed early (navigation, a remount) says so", async (t
 
   ctx.emit("change", { value: "a" });
   controller.flushEvents();
+  await settled();
 
   assert.equal(traces().length, 1);
   assert.match(
     traces()[0],
-    /sent "change" as "chart_changed" \{value: string\}, early: flushed before its 50 ms debounce ended$/,
+    new RegExp(
+      'sent "change" as "chart_changed" \\{value: string\\}, early: flushed before its 50 ms debounce ended' +
+        ACK,
+    ),
   );
 });
 
@@ -215,9 +259,15 @@ test("a keyboard shortcut's event names the shortcut", async (t) => {
   );
 
   assert.deepEqual(pushes, [["save", { shortcut: "ctrl+s" }]]);
-  assert.deepEqual(traces(), [
-    '[Xenia] trace: island "sales" (adapter "Chart") sent shortcut "ctrl+s" as "save" {shortcut: string}',
-  ]);
+  await settled();
+  assert.equal(traces().length, 1);
+  assert.match(
+    traces()[0],
+    new RegExp(
+      '^\\[Xenia\\] trace: island "sales" \\(adapter "Chart"\\) sent shortcut "ctrl\\+s" as "save" \\{shortcut: string\\}' +
+        ACK,
+    ),
+  );
 });
 
 test("an on_crash report is traced as the island's crash", async (t) => {
@@ -226,9 +276,13 @@ test("an on_crash report is traced as the island's crash", async (t) => {
   container.setAttribute("data-xenia-crash", "island_crashed");
 
   controller.reportCrash("command", new Error("boom"));
+  await settled();
 
   assert.equal(traces().length, 1);
-  assert.match(traces()[0], /sent its crash \(command\) as "island_crashed"$/);
+  assert.match(
+    traces()[0],
+    new RegExp('sent its crash \\(command\\) as "island_crashed"' + ACK),
+  );
 });
 
 // -----------------------------------------------------------------------------

@@ -19,20 +19,27 @@ command chart's doesn't.
 ## What each update costs
 
 Measured with `measure-large-data.mjs` at 10,000 points (median of 5;
-LiveView 1.2.13, Chromium):
+Xenia 0.3.0, LiveView 1.2.15, Chrome):
 
 | | Data as a prop | Data by commands |
 |---|---|---|
 | Add one point | 109 KB | 99 bytes |
-| Switch the type (data unchanged) | 109 KB | 208 bytes (its props: `type`, `options`) |
+| Switch the type (data unchanged) | `type` alone | about 200 bytes (its props: `type`, `options`) |
 
-A prop is sent again whole whenever it changes. And Xenia sends a
-component's props as one attribute, so a change to `type` sends `data`
-again too.
+Switching the type sent 1.6 KB in all: both charts, the button's new
+label and the page's text. Before Xenia 0.3.0 it sent 109 KB, because the
+left chart's `data` went along with `type`.
+
+A prop is sent again whole whenever it changes, so a new point resends
+all of `data`: only commands avoid that. But a declared tag like
+`<.chartjs>` renders each prop as its own attribute, so a prop that
+didn't change isn't sent. A `<.xenia props={...}>` map, like the right
+chart's, is sent whole when any key in it changes.
 
 In the browser, Xenia's own work is small: under half a millisecond to
-parse and compare those props. Chart.js's redraw is what takes time, about
-30 ms for 10,000 points (120 ms to switch to bars), however the points
+parse and compare those props, and nothing at all for an attribute that
+didn't change. Chart.js's redraw is what takes time, about 30 ms for
+10,000 points (about 55 ms to switch the type), however the points
 arrived. Two Chart.js settings keep it that low here: no dot on each point
 (`pointRadius: 0` on the dataset, which wins over the official adapter's
 default), and bars that fill their slot, so 10,000 of them still show. See

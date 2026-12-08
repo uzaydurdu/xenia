@@ -467,15 +467,16 @@ in between; after `ctx.remount()`, the new instance gets its props from
 
 ## Large data: send what changed, as commands
 
-A prop is sent again whole whenever it changes. Xenia sends a component's
-props as one attribute, so a change to any prop sends all of them again.
-For a chart of 10,000 points (the examples app's `/large-data`, measured
-with its `measure-large-data.mjs`):
+A prop is sent again whole whenever it changes. A declared tag renders
+each prop as its own attribute, so a prop that didn't change isn't sent
+(`<.xenia props={...}>` sends its map whole). For a chart of 10,000 points
+(the examples app's `/large-data`, measured with its
+`measure-large-data.mjs`):
 
 | | Data as a prop | Data by commands |
 |---|---|---|
 | Add one point | 109 KB | 99 bytes |
-| Change `type` only | 109 KB | 208 bytes |
+| Change `type` only | `type` alone | about 200 bytes |
 
 The prop's share grows with the data; the command's doesn't. In the
 browser, Xenia's share is small: under half a millisecond to parse and
@@ -566,8 +567,70 @@ end
 - `assert_xenia_command/5`: a command the server sent with `Xenia.push_to/4`.
 - `xenia_call/5`: like `ctx.call`; returns the `{:reply, map, socket}` map.
 
-The adapter itself, in the browser, is tested by a browser test (the
-examples app uses Playwright).
+The adapter itself is tested in JavaScript (below), or by a browser test
+(the examples app uses Playwright).
+
+## Testing an adapter
+
+`mountAdapter` from `"xenia/testing"` runs an adapter the way a page does,
+through the same hook and the same rules, without Phoenix or a server. It
+stands in for LiveView: it records what the adapter sends, answers its
+calls, and delivers props and commands. It needs a DOM, so run it in jsdom
+(or happy-dom) with your test runner, or in a browser test:
+
+```js
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
+import { mountAdapter } from "xenia/testing";
+import { datePicker } from "../js/date_picker.js";
+
+test("clearing the picker sends an empty value", async () => {
+  const { document } = new JSDOM("<!doctype html><body></body>").window;
+  const island = await mountAdapter(datePicker, {
+    document,
+    props: { value: "2026-12-03" },
+    events: { change: "date_picked" },
+    field: "booking[day]",
+  });
+
+  island.instance.clear(); // what the user does, through the library
+
+  assert.deepEqual(island.emitted, [
+    { name: "change", event: "date_picked", payload: { value: null } },
+  ]);
+  assert.equal(island.formValue, "");
+
+  await island.setProps({ value: "2026-12-24" }); // the server changed it
+  await island.command("open");
+  await island.destroy();
+});
+```
+
+- `island.instance`, `island.el`, `island.ctx`: what `mount` returned, its
+  element and its `ctx` (new ones after a remount).
+- `island.emitted`: each event as it reached "the server": the adapter's
+  name for it, the LiveView event the page bound, and the payload. Without
+  `events`, every declared event is bound under its own name.
+  `island.flush()` sends the ones still waiting for their debounce.
+- `replies: { search: (payload) => ({ results: [] }) }` answers
+  `ctx.call("search", ...)`; a value works too. Without one, a call gets
+  `null`.
+- `field` and `formValue` give the island the form input the server
+  renders; `island.formValue` reads it back, and `island.inputEvents`
+  counts the `input` events it fired (one per change the user made, none
+  for a quiet `{ notify: false }` write).
+- `island.setProps(changes)` re-renders the props, merged into the current
+  ones (`undefined` removes one), and waits for the handlers or a remount.
+- `island.command(name, args)`, `island.disconnect()`,
+  `island.reconnect()` and `island.destroy()` do what the server, the
+  connection and LiveView would.
+- `island.crashes` lists every time the adapter threw, with its phase;
+  `island.uploads` every `ctx.upload`.
+
+A library that draws on a canvas (Chart.js) or measures its element
+doesn't run in jsdom. Test those through the adapter's own logic with a
+fake library passed to `load`, or in a browser test.
 
 ## Typed adapters
 
@@ -653,6 +716,11 @@ The examples app's `/typed` page is an adapter in TypeScript, checked by
   passed to `createHooks`, the browser console names the element and the
   line to add.
 - **Testing:** `Phoenix.LiveViewTest` sees what the server renders: the
-  container's `data-xenia-props`, and the form input. The adapter itself runs
-  only in a browser. A Playwright test that mounts the page, changes a prop,
-  triggers an event and navigates away covers it.
+  island's props (`Xenia.Test.xenia_props/2`), and the form input. The
+  adapter runs in JavaScript: `mountAdapter` from `"xenia/testing"` in
+  jsdom, or a Playwright test that mounts the page, changes a prop,
+  triggers an event and navigates away.
+- **Emit the complete new state.** Every change the user makes emits the
+  whole new value, including empty and `null`, never only what changed.
+  A cleared field the adapter doesn't report leaves the server with the
+  old value. More in the [troubleshooting guide](troubleshooting.md).

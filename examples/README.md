@@ -52,7 +52,8 @@ New to Xenia? Open these four, in order. Each takes a few minutes:
 | **When the connection drops** | A code editor that turns read-only while the page is disconnected, with `consumes: ["connection"]`. | [`app/connection`](lib/xenia_examples_web/app/connection) |
 | **Listeners outside the island** | An island that listens for keys on the whole page, and leaves nothing behind when it goes (`ctx.signal`). | [`app/listeners`](lib/xenia_examples_web/app/listeners) |
 | **A typed island** | A Chart.js doughnut whose adapter is written in TypeScript: props, an event and a command, all typed. | [`app/typed`](lib/xenia_examples_web/app/typed) |
-| **Typed contracts** (experimental) | One declaration of a booking, used both ways: a form field that gets numbers back, a select built from the contract, and calls the server checks (`Xenia.Contract`, coming in 0.3.0). | [`app/contracts`](lib/xenia_examples_web/app/contracts) |
+| **Typed contracts** | One declaration of a booking, used both ways: a form field that gets numbers back, a select built from the contract, and calls the server checks (`Xenia.Contract`). | [`app/contracts`](lib/xenia_examples_web/app/contracts) |
+| **Debugging** | Five mistakes made on purpose (an unbound event, a changing id, an unhandled event, an island removed by other JavaScript, an event that changes nothing) and what Xenia reports for each. | [`app/debugging`](lib/xenia_examples_web/app/debugging) |
 | **Large data** | One series sent two ways, as a prop and as commands, with what each one costs, up to 10,000 points. | [`app/large-data`](lib/xenia_examples_web/app/large-data) |
 
 **Pages from folders.** Routes and layouts come from folders, not from a
@@ -125,7 +126,7 @@ folder.
 
 ## Use Xenia in your own app
 
-First add Xenia to `mix.exs`: `{:xenia, "~> 0.2.1"}`. (This app uses the
+First add Xenia to `mix.exs`: `{:xenia, "~> 0.3.0"}`. (This app uses the
 code in this repository instead: `{:xenia, path: ".."}`.) In a new Phoenix
 app, run `mix xenia.install` next: it adds the theme, a layout, a home page
 in the app folder, and the hooks. In an existing app,

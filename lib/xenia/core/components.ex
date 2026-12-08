@@ -40,7 +40,7 @@ defmodule Xenia.Components do
     * Components normally require `id`. Declarations with `form_value: :prop`
       also accept `field={@form[:name]}`, using the field's id by default.
 
-    * With `contract:` (experimental), the props a contract declares are
+    * With `contract:` (a `Xenia.Contract`), the props it declares are
       dumped to JSON-safe values, and the tag renders the contract's
       description for JavaScript.
 
@@ -48,7 +48,10 @@ defmodule Xenia.Components do
       `on_crash`, and the `<:loading>` and `<:error>` slots (see
       `Xenia.Component`).
 
-  Rendering is delegated to `Xenia.Component.xenia/1`.
+  The tag renders the same container as `Xenia.Component.xenia/1`, with one
+  `data-xenia-prop-<name>` attribute per prop instead of one
+  `data-xenia-props` object, so a change to one prop sends only that prop
+  over the wire. The adapter sees no difference.
 
   The adapter must be registered separately in JavaScript
   using `createHooks()`.
@@ -115,7 +118,7 @@ defmodule Xenia.Components do
       co-located adapter's `".Name"`, defined in this module (see
       `Xenia.Component.colocated/1`).
     * `:form_value` - optional declared prop name used as a Phoenix form value.
-    * `:contract` - optional, experimental: a contract whose props it
+    * `:contract` - optional, a `Xenia.Contract` whose props it
       declares are dumped to JSON-safe values, and whose description the
       tag renders for JavaScript. Built once, when the module compiles.
     * `:doc` - optional documentation string.
@@ -144,9 +147,6 @@ defmodule Xenia.Components do
 
     # A form-enabled component must point to an actual declared prop.
     form_value_key = validate_form_value!(name, Keyword.fetch(opts, :form_value), props)
-
-    # Preserve declared prop order.
-    prop_names = Enum.map(props, &elem(&1, 0))
 
     # Map event :click to the generated attribute :on_click.
     event_bindings =
@@ -213,15 +213,19 @@ defmodule Xenia.Components do
       end
 
     # A contract is built once, when the module compiles: the attribute below
-    # is read when the generated function is defined, so each component in a
-    # module gets its own (like @doc).
-    {contract_attr, contract_value} =
-      case Keyword.fetch(opts, :contract) do
-        {:ok, contract} ->
-          {quote(do: @xenia_contract(unquote(contract))), quote(do: @xenia_contract)}
+    # is read when the private function after it is defined, so each
+    # component in a module gets its own (like @doc). The template reaches it
+    # through that function, never through an assign or a variable: an
+    # expression without assigns is rendered once, and one with a variable
+    # on every render (LiveView's change tracking).
+    contract_fun = :"__xenia_contract_#{name}__"
 
-        :error ->
-          {nil, nil}
+    contract_ast =
+      if Keyword.has_key?(opts, :contract) do
+        quote do
+          @xenia_contract unquote(Keyword.fetch!(opts, :contract))
+          defp unquote(contract_fun)(), do: @xenia_contract
+        end
       end
 
     # Generate a Phoenix attr for each declared adapter event.
@@ -238,50 +242,27 @@ defmodule Xenia.Components do
         end
       end
 
-    # Generate only the HEEx markup appropriate for this declaration.
-    # Referencing @field in non-form components would produce an undeclared
-    # attribute warning, so those components keep their original markup.
+    # The container, rendered here rather than through <.xenia>: one
+    # data-xenia-prop-<name> attribute per prop, each referring to its own
+    # assign, so LiveView's change tracking sends only the props that
+    # changed. A props map would be sent whole on every change (CLAUDE.md §6
+    # "Large data").
+    template =
+      island_template(name, adapter, props, form_value_key, contract_ast && contract_fun)
+
     template_ast =
-      if form_value_key do
-        quote do
-          ~H"""
-          <Xenia.Component.xenia
-            id={@id}
-            field={@field}
-            adapter={@xenia_adapter}
-            props={@xenia_props}
-            events={@xenia_events}
-            shortcuts={@shortcuts}
-            on_crash={@on_crash}
-            lazy={@lazy}
-            contract={@xenia_contract}
-            {@rest}
-          >
-            <:loading :for={slot <- @loading}>{render_slot(slot)}</:loading>
-            <:error :for={slot <- @error}>{render_slot(slot)}</:error>
-          </Xenia.Component.xenia>
-          """
-        end
-      else
-        quote do
-          ~H"""
-          <Xenia.Component.xenia
-            id={@id}
-            adapter={@xenia_adapter}
-            props={@xenia_props}
-            events={@xenia_events}
-            shortcuts={@shortcuts}
-            on_crash={@on_crash}
-            lazy={@lazy}
-            contract={@xenia_contract}
-            {@rest}
-          >
-            <:loading :for={slot <- @loading}>{render_slot(slot)}</:loading>
-            <:error :for={slot <- @error}>{render_slot(slot)}</:error>
-          </Xenia.Component.xenia>
-          """
-        end
+      quote do
+        sigil_H(unquote({:<<>>, [line: __CALLER__.line], [template]}), [])
       end
+
+    # Optional props without a default are absent from assigns when the
+    # page leaves them out. The template refers to every prop, so they get
+    # a marker that renders no attribute.
+    absent_props =
+      for {prop_name, _type, options} <- props,
+          not Keyword.has_key?(options, :default),
+          prop_name == form_value_key or not Keyword.get(options, :required, false),
+          do: prop_name
 
     # Generate the actual Phoenix function component.
     #
@@ -306,41 +287,37 @@ defmodule Xenia.Components do
                     "#{unquote(form_value_key)} or field"
           end
 
-          # Copy only props declared by this component.
-          #
-          # Map.take/2 preserves Phoenix defaults while allowing
-          # optional props without defaults to remain absent.
-          props =
-            var!(assigns)
-            |> Map.take(unquote(Macro.escape(prop_names)))
-            |> Xenia.Components.__form_props__(
-              Map.get(var!(assigns), :field),
-              unquote(form_value_key)
-            )
-
-          # Convert on_click="bar_clicked" into
-          # %{click: "bar_clicked"}, omitting unbound events.
-          events =
-            Xenia.Components.__bound_events__(
-              var!(assigns),
-              unquote(Macro.escape(event_bindings))
-            )
-
-          # Prepare assigns for the underlying M3 component.
           var!(assigns) =
             var!(assigns)
-            |> Phoenix.Component.assign(:xenia_adapter, unquote(adapter))
-            |> Phoenix.Component.assign(:xenia_props, props)
-            |> Phoenix.Component.assign(:xenia_events, events)
-            |> Phoenix.Component.assign(:xenia_contract, unquote(contract_value))
+            |> Xenia.Components.__absent__(unquote(absent_props))
+            |> Xenia.Component.__island__(%{
+              id: var!(assigns).id,
+              field: Map.get(var!(assigns), :field),
+              adapter: unquote(adapter),
+              props: %{},
+              # on_click="bar_clicked" becomes %{click: "bar_clicked"},
+              # unbound events left out.
+              events:
+                Xenia.Components.__bound_events__(
+                  var!(assigns),
+                  unquote(Macro.escape(event_bindings))
+                ),
+              shortcuts: var!(assigns).shortcuts,
+              on_crash: var!(assigns).on_crash,
+              # Rendered by the template itself (see contract_ast).
+              contract: nil,
+              rest: var!(assigns).rest
+            })
 
-          # Delegate DOM rendering to the existing M3 component.
           unquote(template_ast)
         end
       end
       |> Macro.update_meta(&Keyword.drop(&1, [:imports, :context]))
 
     quote do
+      # Before the attrs, so the private function can't take them.
+      unquote(contract_ast)
+
       # Non-form components still require an id; form components accept field.
       unquote(id_and_field_attrs)
 
@@ -372,8 +349,6 @@ defmodule Xenia.Components do
       slot(:loading, doc: "Shown until the island's first mount finishes")
       slot(:error, doc: "Shown if the adapter throws; data-xenia-retry starts it again")
 
-      unquote(contract_attr)
-
       # Documentation belongs immediately before the function.
       unquote(doc_ast)
 
@@ -400,22 +375,71 @@ defmodule Xenia.Components do
   end
 
   @doc false
-  def __form_props__(
-        props,
-        %Phoenix.HTML.FormField{value: value},
-        key
-      )
-      when is_atom(key) and not is_nil(key) do
-    Map.put(props, key, form_prop(value))
+  def __absent__(assigns, props) do
+    Enum.reduce(props, assigns, fn prop, assigns ->
+      Phoenix.Component.assign_new(assigns, prop, fn -> :__xenia_absent__ end)
+    end)
   end
 
-  def __form_props__(props, _field, _key), do: props
+  # The form_value prop: the field's value wins over the prop.
+  @doc false
+  def __form_value__(_value, %Phoenix.HTML.FormField{value: value}), do: form_prop(value)
+  def __form_value__(value, _field), do: value
 
   # A submitted list holds "" for an empty list (Xenia.Component renders it,
   # so the form still sends the field). The adapter gets the list without
   # it, as Ecto's cast does.
   defp form_prop(values) when is_list(values), do: Enum.reject(values, &(&1 == ""))
   defp form_prop(value), do: value
+
+  # The generated tag's HEEx, as text. Every expression refers to the
+  # assigns it depends on and to nothing else (no variables), so LiveView
+  # re-renders each attribute only when those change.
+  defp island_template(name, adapter, props, form_value_key, contract_fun) do
+    tag = inspect("<.#{name}>")
+    contract = if contract_fun, do: "#{contract_fun}()", else: "nil"
+
+    prop_attributes =
+      for {prop_name, _type, _options} <- props do
+        value =
+          if prop_name == form_value_key,
+            do: "Xenia.Components.__form_value__(@#{prop_name}, @field)",
+            else: "@#{prop_name}"
+
+        "  data-xenia-prop-#{prop_name}={Xenia.Component.__prop_json__(" <>
+          "#{value}, #{inspect(prop_name)}, #{contract}, #{tag})}\n"
+      end
+
+    contract_attribute =
+      if contract_fun,
+        do: "  data-xenia-contract={Xenia.Component.__contract_json__(#{contract}, #{tag})}\n",
+        else: ""
+
+    field = if form_value_key, do: "@field", else: "nil"
+
+    """
+    <div
+      id={@xenia_id}
+      {@xenia_bindings}
+      data-xenia-adapter={#{inspect(adapter)}}
+    #{Enum.join(prop_attributes)}#{contract_attribute}  data-xenia-events={@xenia_events_json}
+      data-xenia-shortcuts={@xenia_shortcuts_json}
+      data-xenia-crash={@on_crash}
+      data-xenia-lazy={@lazy}
+      {@xenia_rest}
+    >
+      <Xenia.Component.Contents.contents
+        id={@xenia_id}
+        field={#{field}}
+        field_values={@xenia_field_values}
+        form_value={@xenia_form_value}
+        loading={@loading}
+        error={@error}
+        call_hook={@xenia_call_hook}
+      />
+    </div>
+    """
+  end
 
   # `form_value: :value` must refer to a declared adapter prop.
   defp validate_form_value!(_component, :error, _props), do: nil

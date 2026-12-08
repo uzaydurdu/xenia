@@ -78,6 +78,11 @@ defmodule XeniaExamplesWeb.App.Examples do
         summary: "One declaration of a booking, used both ways: typed props and checked calls."
       },
       %{
+        path: ~p"/debugging",
+        title: "Debugging",
+        summary: "Five mistakes made on purpose, and what Xenia reports for each."
+      },
+      %{
         path: ~p"/listeners",
         title: "Listeners outside the island",
         summary: "A listener on the whole page, removed for you when the island goes."

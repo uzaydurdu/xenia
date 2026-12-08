@@ -71,6 +71,11 @@ defmodule Xenia.Contract.PropsTest do
     end
   end
 
+  # The props the adapter gets: <.xenia>'s data-xenia-props, or a declared
+  # tag's data-xenia-prop-<name> attributes (Xenia.Test merges both).
+  defp props(element),
+    do: element |> LazyHTML.attributes() |> hd() |> Xenia.Test.__decode_props__()
+
   defp json(element, name), do: element |> attr(name) |> Jason.decode!()
 
   defp island(assigns) do
@@ -131,7 +136,7 @@ defmodule Xenia.Contract.PropsTest do
       )
       |> find("p")
 
-    assert json(picker, "data-xenia-props") ==
+    assert props(picker) ==
              %{"day" => "2026-11-07", "room" => "single", "label" => "Pick"}
 
     assert json(picker, "data-xenia-contract")["guests"] == %{"type" => "integer"}
@@ -162,6 +167,6 @@ defmodule Xenia.Contract.PropsTest do
     form = Phoenix.Component.to_form(%{"rating" => "4"}, as: :review)
     stars = render_component(&Islands.stars/1, field: form[:rating]) |> find("review_rating")
 
-    assert json(stars, "data-xenia-props") == %{"rating" => 4}
+    assert props(stars) == %{"rating" => 4}
   end
 end

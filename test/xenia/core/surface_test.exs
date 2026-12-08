@@ -45,6 +45,11 @@ defmodule Xenia.SurfaceTest do
 
   defp attribute(node, name), do: node |> LazyHTML.attribute(name) |> List.first()
 
+  # The props the adapter gets: <.xenia>'s data-xenia-props, or a declared
+  # tag's data-xenia-prop-<name> attributes (Xenia.Test merges both).
+  defp props(element),
+    do: element |> LazyHTML.attributes() |> hd() |> Xenia.Test.__decode_props__()
+
   test "<.xenia> in ~F renders the island's container, props, events and slot" do
     html =
       render_surface do
@@ -56,7 +61,7 @@ defmodule Xenia.SurfaceTest do
     counter = container(html, "counter")
     assert attribute(counter, "phx-hook") == "Counter"
     assert attribute(counter, "phx-update") == "ignore"
-    assert Jason.decode!(attribute(counter, "data-xenia-props")) == %{"count" => 3}
+    assert props(counter) == %{"count" => 3}
     assert Jason.decode!(attribute(counter, "data-xenia-events")) == %{"click" => "clicked"}
     assert counter |> LazyHTML.query("[data-xenia-loading] .wait") |> Enum.count() == 1
     assert html =~ ~r/<template data-xenia-error[^>]*>.*It broke\./s
@@ -72,7 +77,7 @@ defmodule Xenia.SurfaceTest do
 
     gauge = container(html, "gauge")
     assert attribute(gauge, "phx-hook") == "Gauge"
-    assert Jason.decode!(attribute(gauge, "data-xenia-props")) == %{"value" => 5}
+    assert props(gauge) == %{"value" => 5}
     assert Jason.decode!(attribute(gauge, "data-xenia-events")) == %{"change" => "gauge_changed"}
   end
 

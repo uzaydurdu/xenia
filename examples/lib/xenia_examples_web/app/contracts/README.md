@@ -1,10 +1,10 @@
-# Typed contracts (experimental)
+# Typed contracts
 
 One declaration of the fields that cross between Elixir and JavaScript,
 used both ways. Open it at `/contracts`.
 
-**Experimental:** `Xenia.Contract` is coming in 0.3.0 and isn't public API
-yet. It needs Ecto (`{:ecto, "~> 3.12"}`), which this app depends on.
+`Xenia.Contract` (since 0.3.0) needs Ecto (`{:ecto, "~> 3.12"}`), which
+this app depends on.
 
 **Try it:**
 - Press **+**. The form sends back the text `"3"`, and the island still

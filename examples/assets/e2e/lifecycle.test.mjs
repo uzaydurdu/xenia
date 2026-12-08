@@ -67,18 +67,17 @@ const onEditor = (page, id, fn) =>
   )
 
 // Records every event Xenia pushes, with whether LiveView was connected.
-// Xenia pushes through liveSocket.execJS (CLAUDE.md §4 Events).
+// Xenia pushes from its XeniaCall hook (CLAUDE.md §4 Events), and a hook's
+// pushEvent goes through its view's pushHookEvent, wrapped here on the
+// page's main view, the one leaving.
 const recordPushes = (page) =>
   page.evaluate(() => {
-    const execJS = window.liveSocket.execJS.bind(window.liveSocket)
+    const view = window.liveSocket.main
+    const pushHookEvent = view.pushHookEvent.bind(view)
     window.__pushes = []
-    window.liveSocket.execJS = (el, encoded, ...rest) => {
-      for (const [command, args] of JSON.parse(encoded)) {
-        if (command === "push") {
-          window.__pushes.push(`${args.event} connected=${window.liveSocket.main.isConnected()}`)
-        }
-      }
-      return execJS(el, encoded, ...rest)
+    view.pushHookEvent = (el, targetCtx, event, payload) => {
+      window.__pushes.push(`${event} connected=${view.isConnected()}`)
+      return pushHookEvent(el, targetCtx, event, payload)
     }
   })
 

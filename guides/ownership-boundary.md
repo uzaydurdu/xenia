@@ -14,7 +14,7 @@ the rest of the page stays server-rendered Phoenix.
 ```
 container — rendered by your LiveView, owned by LiveView and Xenia
 ┌──────────────────────────────────────┐   id, phx-hook, phx-update="ignore",
-│  el — created by Xenia,              │   data-xenia-props, data-xenia-events
+│  el — created by Xenia,              │   the props, data-xenia-events
 │       owned by your adapter          │
 │  ┌────────────────────────────────┐  │
 │  │ your library's DOM             │  │
@@ -23,7 +23,10 @@ container — rendered by your LiveView, owned by LiveView and Xenia
 ```
 
 `<.xenia>` and every declared tag render the **container**. LiveView keeps
-updating its attributes; that's how props travel. Xenia creates **`el`**
+updating its attributes; that's how props travel: `<.xenia>` as one
+`data-xenia-props` object, a declared tag as one `data-xenia-prop-<name>`
+attribute per prop, so a change to one prop sends only that prop. Your
+adapter gets the same props object either way. Xenia creates **`el`**
 inside it and hands it to your adapter's `mount`. LiveView never touches the
 children of the container, so `el` and everything in it are safe.
 
@@ -143,7 +146,13 @@ rejects, and its `signal` is aborted.
   immediately, while the LiveView is still connected.
 - Payloads must be JSON. Xenia sends events from a small element of its own
   inside the container, which protects the container's props from a LiveView
-  lock issue when several events overlap.
+  lock issue when several events overlap, and tells Xenia when the server
+  has acknowledged each one (see Debugging).
+- **Emit the complete new state.** Every change the user makes emits the
+  whole new value, including empty and `null`, never only the change
+  ("added row 5"). Then a cleared field, an emptied list or an unticked
+  last row reaches the server like any other value, and one lost event
+  can't leave the server wrong for good.
 
 ## Calls
 
@@ -390,6 +399,46 @@ At that level, the browser's Performance panel also shows how long each
 island's mount, prop updates, commands and calls took, as `xenia:<id>:...`
 entries under Timings.
 
+With debugging on, Xenia also reports an event the server never
+acknowledged: the LiveView has no `handle_event` clause for it, or the
+handler raised, so the LiveView crashed and rejoined, which the page
+doesn't show. It's a warning, once per island and event; an event lost
+while the connection was down is info.
+
+```text
+[Xenia] unacknowledged event: island "editor" (adapter "Monaco") sent "save" (sent as "save_file"), but the server never acknowledged it (its LiveView disconnected or crashed before replying).
+```
+
+An island that JavaScript outside LiveView removed (app code, a library
+calling `element.remove()` or setting `innerHTML`) never gets LiveView's
+`destroyed()`. Xenia notices after the next LiveView update and destroys
+it through the usual teardown, so its library stops; with debugging on, it
+warns:
+
+```text
+[Xenia] cleanup gap: island "map" (adapter "Leaflet") was removed from the page by JavaScript outside LiveView.
+```
+
+### On the server
+
+One problem the browser can't see: an event that was handled but changed
+no assigns, so nothing re-rendered and no island got new props.
+`Xenia.EventLog` reports it in the server log, once per LiveView and
+event. Turn it on in your application's `start/2`, for development only
+(Phoenix 1.8 sets `dev_routes` only in `config/dev.exs`):
+
+```elixir
+if Application.get_env(:my_app, :dev_routes), do: Xenia.EventLog.attach()
+```
+
+```text
+[Xenia] stale state: event "filter_changed" in MyAppWeb.ProductsLive was handled, but no assigns changed.
+```
+
+It's info: an event that only replies or sends a command changes nothing
+on purpose. The [troubleshooting guide](troubleshooting.md) goes through each of these reports,
+with what usually causes it and the fix.
+
 ## What Xenia guarantees, and the tests that prove them
 
 Each of these is tested on every push, unit tests in Node and browser tests
@@ -413,4 +462,7 @@ releases of LiveView and of each official adapter's library.
 | Several props changed in one update cause one redraw (Chart.js). | [`chartjs.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/chartjs.test.js) |
 | `lazy="visible"` mounts, and downloads, nothing before the island is near the screen. | [`lazy.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/lazy.test.js), [`lazy.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/lazy.test.mjs) |
 | An island that consumes `connection` gets `"disconnected"` while its own LiveView is disconnected or rejoining after a crash, then `"connected"`, on the same instance. | [`connection.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/connection.test.js), [`connection.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/connection.test.mjs) |
+| An island that JavaScript outside LiveView removed is destroyed after the next LiveView update, once, and not again when LiveView navigates. | [`cleanup_gap.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/cleanup_gap.test.js), [`integrity.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/integrity.test.mjs) |
+| Every event, call, shortcut and crash report is sent from Xenia's own element, never from the container, in the order emitted. | [`event_transport.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/event_transport.test.js), [`lifecycle.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/lifecycle.test.mjs) |
+| A change to one prop of a declared tag sends only that prop. | [`components_test.exs`](https://github.com/uzaydurdu/xenia/blob/main/test/xenia/core/components_test.exs) |
 | A listener or `fetch` given `ctx.signal` is removed or cancelled when its island is destroyed, replaced, or fails to mount. Listeners never pile up across navigations. | [`signal.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/signal.test.js), [`listeners.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/listeners.test.mjs) |

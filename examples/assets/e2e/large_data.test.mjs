@@ -92,6 +92,8 @@ test("a new point: the whole series as a prop, one command for the other chart",
   await points(page, 101)
   assert.equal((await chart(page, "by-prop")).type, "bar")
   assert.equal((await chart(page, "by-command")).type, "bar")
+  // One attribute per prop (Xenia 0.3.0): the left chart gets `type` alone.
+  assert.match(await page.textContent("#sent-prop"), /about \d+ bytes/)
 
   // A longer series: the prop chart gets it as props, the other as one
   // replace_points command, on the same chart.
