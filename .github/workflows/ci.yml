@@ -91,6 +91,12 @@ jobs:
         working-directory: examples/assets
         run: npx playwright install --with-deps chromium
 
+      # Phoenix's file watcher needs inotify-tools on Linux. Without it, the
+      # live-reload channel refuses to join, so the dev server's log never
+      # reaches the browser console, and /debugging's test reads it there.
+      - name: Install inotify-tools
+        run: sudo apt-get update -q && sudo apt-get install -y -q inotify-tools
+
       - name: Start the examples app
         run: |
           PORT=4002 nohup mix phx.server > "$RUNNER_TEMP/server.log" 2>&1 &

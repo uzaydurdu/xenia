@@ -104,14 +104,23 @@ test("an event that changes no assigns is reported by Xenia.EventLog on the serv
   const { page, consoleLines } = await open()
 
   await page.click("#change-nothing")
-  // Phoenix's dev server streams its log into the console, marked 📡.
+  // Phoenix's dev server streams its log into the console, marked 📡, but
+  // only once its live-reload channel has joined, which needs its file
+  // watcher running (on Linux, inotify-tools).
   for (let i = 0; i < 100; i++) {
     if (consoleLines.some((l) => l.text.includes("stale state"))) break
     await page.waitForTimeout(50)
   }
 
   const line = consoleLines.find((l) => l.text.includes("stale state"))
-  assert.ok(line, "the server log line reached the browser")
+  const streaming = consoleLines.some((l) => l.text.startsWith("%c📡"))
+  assert.ok(
+    line,
+    streaming
+      ? "the server log line reached the browser"
+      : "no server log reached the browser at all: Phoenix's live-reload channel didn't join " +
+          "(\"Not able to start file_system worker\" in the server log; on Linux, install inotify-tools)",
+  )
   assert.match(line.text, /event "change_nothing_\d+" in XeniaExamplesWeb\.App\.DebuggingPage was handled, but no assigns changed/)
   await page.close()
 })

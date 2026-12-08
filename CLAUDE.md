@@ -15,14 +15,13 @@ the implementation so the API can be criticised cheaply.
 
 **Current status (2026-12-08):**
 - **Released:** Xenia 0.1.0 and 0.1.1 (2026-10-25), 0.1.2 (2026-10-29),
-  0.2.0 (2026-11-01) and 0.2.1 (2026-11-07), on Hex, from the public
-  repository `github.com/uzaydurdu/xenia`. 0.2.1 added the 17th official
-  adapter, AG Grid Community (§6 "Official adapters: AG Grid Community"),
-  and two fixes from the lifecycle guard's Stage A (§6 "Lifecycle
-  integrity").
-- **0.3.0 (CHANGELOG dated 2026-12-08, the day it was ready): complete,
-  on the `typed-contracts` branch, checked in a fresh app as Hex ships
-  it, waiting for the author's approval to publish.** The author asked
+  0.2.0 (2026-11-01), 0.2.1 (2026-11-07) and 0.3.0 (2026-12-08), on Hex,
+  from the public repository `github.com/uzaydurdu/xenia`. 0.2.1 added
+  the 17th official adapter, AG Grid Community (§6 "Official adapters:
+  AG Grid Community"), and two fixes from the lifecycle guard's Stage A
+  (§6 "Lifecycle integrity").
+- **0.3.0 (published 2026-12-08 by the author, tag `v0.3.0`, merged
+  from the `typed-contracts` branch).** The author asked
   Claude to implement all of it (2026-12-03) and decided three questions:
   - **typed contracts are public API** (`Xenia.Contract`, `typed_event`,
     `contract:`, `ctx.contract`; §6 "Typed contracts");
@@ -956,6 +955,13 @@ lifecycle concept (§10).
     server streams its log there (`📡`, §6 "Code splitting"). That page
     gives its event a new name per visit, because of the once-per-server
     rule.
+  - **The stream needs Phoenix's file watcher** (found 2026-12-08, when
+    this test failed in 0.3.0's first CI run, and only there):
+    `phoenix_live_reload` 1.7.0's channel refuses to join while the
+    watcher isn't running ("live reload backend not running"), and on
+    Linux the watcher needs `inotify-tools`, which CI's browser jobs now
+    install. Reproduced on macOS by pointing
+    `FILESYSTEM_FSMAC_EXECUTABLE_FILE` at a missing file.
 - **The guide:** `guides/troubleshooting.md` ("When an island
   misbehaves"), one section per category, starting from what the user
   sees. The example: `/debugging`, one deliberate mistake per section
