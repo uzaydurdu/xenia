@@ -21,12 +21,14 @@ import { JSDOM } from "jsdom";
 import * as core from "../../assets/index.js";
 import * as monacoEntry from "../../assets/monaco.js";
 import * as chartjsEntry from "../../assets/chartjs.js";
+import * as testingEntry from "../../assets/testing.js";
 
 test('"xenia" exports the core and nothing of Monaco', () => {
   assert.deepEqual(Object.keys(core).sort(), [
     "adapterHook",
     "createHooks",
     "readProvider",
+    "setDebug",
     "setProvider",
     "subscribeProvider",
   ]);
@@ -41,6 +43,10 @@ test('"xenia/monaco" exports createMonaco and the standalone class', () => {
 
 test('"xenia/chartjs" exports createChartjs, and nothing of the core', () => {
   assert.deepEqual(Object.keys(chartjsEntry), ["createChartjs"]);
+});
+
+test('"xenia/testing" exports mountAdapter only', () => {
+  assert.deepEqual(Object.keys(testingEntry), ["mountAdapter"]);
 });
 
 test("createMonaco requires the app's load function", () => {

@@ -142,6 +142,11 @@ defmodule Xenia.Component do
     doc: ~s|"visible": mount when the island scrolls into view. nil mounts at once.|
   )
 
+  attr(:contract, :any,
+    default: nil,
+    doc: "A Xenia.Contract: the props it declares are dumped to JSON-safe values"
+  )
+
   attr(:rest, :global, doc: "Additional HTML attributes not managed by Xenia")
 
   slot(:loading, doc: "Shown until the island's first mount finishes")
@@ -160,72 +165,121 @@ defmodule Xenia.Component do
   that cannot be JSON-encoded.
   """
   def xenia(assigns) do
-    # An explicit id wins; otherwise the form field provides one.
-    id = assigns.id || (assigns.field && assigns.field.id)
-
-    validate_id!(id)
-    validate_adapter!(assigns.adapter, id)
-    validate_map!(assigns.props, "props", id)
-    validate_map!(assigns.events, "events", id)
-    validate_event_name!(assigns.on_crash, "on_crash", id)
-    shortcuts = Xenia.Shortcuts.normalize!(assigns.shortcuts, id)
-
-    # Must match the bindingPrefix configured on LiveSocket.
-    prefix = binding_prefix()
+    assigns = __island__(assigns, assigns)
 
     # Only data is serialized; JavaScript functions belong in adapter code.
     assigns =
       assign(assigns,
-        id: id,
-        bindings: %{"#{prefix}hook" => assigns.adapter, "#{prefix}update" => "ignore"},
-        props_json: encode!(assigns.props, "props", id),
-        events_json: encode!(assigns.events, "events", id),
-        shortcuts_json: if(shortcuts != %{}, do: encode!(shortcuts, "shortcuts", id)),
-        # Where ctx.call pushes from, when the page binds any event (see below).
-        call_hook: if(assigns.events != %{}, do: %{"#{prefix}hook" => "XeniaCall"}),
-        field_values: field_values(assigns.field, id),
-        form_value: form_value(assigns.field, id),
-        rest: reject_reserved!(assigns.rest, prefix, id)
+        xenia_props_json:
+          encode!(
+            contract_props(assigns.props, assigns.contract, assigns.xenia_id),
+            "props",
+            assigns.xenia_id
+          )
       )
 
     ~H"""
     <div
-      id={@id}
-      {@bindings}
+      id={@xenia_id}
+      {@xenia_bindings}
       data-xenia-adapter={@adapter}
-      data-xenia-props={@props_json}
-      data-xenia-events={@events_json}
-      data-xenia-shortcuts={@shortcuts_json}
+      data-xenia-props={@xenia_props_json}
+      data-xenia-contract={@xenia_contract_json}
+      data-xenia-events={@xenia_events_json}
+      data-xenia-shortcuts={@xenia_shortcuts_json}
       data-xenia-crash={@on_crash}
       data-xenia-lazy={@lazy}
-      {@rest}
+      {@xenia_rest}
     >
-      <%!-- A list: one input per value, so Phoenix submits post[tags][] as a list. --%>
-      <input
-        :for={value <- @field_values || []}
-        type="text"
-        hidden
-        autocomplete="off"
-        data-xenia-field
-        name={@field.name <> "[]"}
-        value={value}
+      <Xenia.Component.Contents.contents
+        id={@xenia_id}
+        field={@field}
+        field_values={@xenia_field_values}
+        form_value={@xenia_form_value}
+        loading={@loading}
+        error={@error}
+        call_hook={@xenia_call_hook}
       />
-      <input
-        :if={@field && is_nil(@field_values)}
-        type="text"
-        hidden
-        autocomplete="off"
-        data-xenia-field
-        name={@field.name}
-        value={@form_value}
-      />
-      <div :if={@loading != []} data-xenia-loading style="height: 100%">
-        {render_slot(@loading)}
-      </div>
-      <template :if={@error != []} data-xenia-error>{render_slot(@error)}</template>
-      <span :if={@call_hook} id={"#{@id}-xenia-call"} hidden data-xenia-call {@call_hook}></span>
     </div>
     """
+  end
+
+  # Everything an island's container needs but its props: checks the
+  # attributes, and assigns the id, the bindings, the JSON attributes, the
+  # form input values and the global attributes, all under xenia_* names.
+  # Shared by <.xenia> and the tags `use Xenia.Components` declares, which
+  # render one attribute per prop instead of data-xenia-props.
+  #
+  # `island` holds the inputs: id, field, adapter, props (only checked here),
+  # events, shortcuts, on_crash, contract and rest.
+  @doc false
+  def __island__(assigns, island) do
+    # An explicit id wins; otherwise the form field provides one.
+    id = island.id || (island.field && island.field.id)
+
+    validate_id!(id)
+    validate_adapter!(island.adapter, id)
+    validate_map!(island.props, "props", id)
+    validate_map!(island.events, "events", id)
+    validate_event_name!(island.on_crash, "on_crash", id)
+    shortcuts = Xenia.Shortcuts.normalize!(island.shortcuts, id)
+
+    # Must match the bindingPrefix configured on LiveSocket.
+    prefix = binding_prefix()
+
+    assign(assigns,
+      xenia_id: id,
+      xenia_bindings: %{"#{prefix}hook" => island.adapter, "#{prefix}update" => "ignore"},
+      xenia_contract_json:
+        if(island.contract,
+          do: encode!(Xenia.Contract.metadata(island.contract), "contract", id)
+        ),
+      xenia_events_json: encode!(island.events, "events", id),
+      xenia_shortcuts_json: if(shortcuts != %{}, do: encode!(shortcuts, "shortcuts", id)),
+      # Where events and calls are pushed from (see below).
+      xenia_call_hook: %{"#{prefix}hook" => "XeniaCall"},
+      xenia_field_values: field_values(island.field, id),
+      xenia_form_value: form_value(island.field, id),
+      xenia_rest: reject_reserved!(island.rest, prefix, id)
+    )
+  end
+
+  # A declared tag's prop, as its own data-xenia-prop-<name> attribute: JSON,
+  # dumped with the tag's contract when the contract declares it. nil (no
+  # attribute) for an optional prop the page didn't give. `tag` names the
+  # tag in errors: the generated attribute can't refer to the island's id
+  # without re-rendering every prop whenever the id is worked out again.
+  @doc false
+  def __prop_json__(:__xenia_absent__, _name, _contract, _tag), do: nil
+
+  def __prop_json__(value, name, contract, tag) do
+    value
+    |> dump_prop(name, contract, tag)
+    |> encode!("prop #{inspect(name)}", tag)
+  end
+
+  defp dump_prop(value, _name, nil, _tag), do: value
+
+  defp dump_prop(value, name, contract, tag) do
+    if Map.has_key?(Xenia.Contract.types(contract), name) do
+      contract
+      |> Xenia.Contract.dump(%{name => value})
+      |> Map.fetch!(Atom.to_string(name))
+    else
+      value
+    end
+  rescue
+    error in ArgumentError ->
+      reraise ArgumentError,
+              "Xenia component #{tag}: #{Exception.message(error)}",
+              __STACKTRACE__
+  end
+
+  # A declared tag's data-xenia-contract. Called with no assigns, so
+  # LiveView renders it once and never sends it again.
+  @doc false
+  def __contract_json__(contract, tag) do
+    encode!(Xenia.Contract.metadata(contract), "contract", tag)
   end
 
   # Reads the server-side binding prefix.
@@ -335,13 +389,16 @@ defmodule Xenia.Component do
   end
 
   # The call element: an empty, hidden hook (XeniaCall, built into
-  # createHooks) that `ctx.call` pushes from, so the server's reply comes
-  # back. LiveView locks the element an event is pushed from until the reply.
-  # Locking the container itself can restore a stale copy of it on unlock,
-  # reverting data-xenia-props (CLAUDE.md §6, M5 findings). This element is
-  # inside the ignored container, so LiveView never patches it, and locking
-  # it is harmless. Rendered only when the page binds an event, because a
-  # call needs a binding.
+  # createHooks) that every event, call, shortcut and crash report is pushed
+  # from, so the server's reply (an acknowledgement, or a call's answer)
+  # comes back. LiveView locks the element an event is pushed from until the
+  # reply. Locking the container itself can restore a stale copy of it on
+  # unlock, reverting data-xenia-props (CLAUDE.md §6, M5 findings). This
+  # element is inside the ignored container, so LiveView never patches it,
+  # and locking it is harmless. Rendered in every container: LiveView never
+  # adds children to an ignored container after the first render, so one
+  # rendered only for bound events would be missing when a binding appears
+  # later.
 
   # The form input is `type="text"` with the `hidden` attribute, not
   # `type="hidden"`. LiveView never reports a field made only of hidden
@@ -410,6 +467,38 @@ defmodule Xenia.Component do
     raise ArgumentError,
           "[Xenia] #{attribute} for component #{inspect(id)} " <>
             "must be a map, got: #{inspect(value)}"
+  end
+
+  # With a contract, the props it declares are dumped to JSON-safe values
+  # (dates to ISO 8601, enums to strings, ...); other props pass as they are.
+  # Only the props given are dumped: an absent optional prop stays absent.
+  defp contract_props(props, nil, _id), do: props
+
+  defp contract_props(props, contract, id) do
+    # The contract's props, found by atom or string key.
+    given =
+      for field <- Map.keys(Xenia.Contract.types(contract)),
+          key <- [field, Atom.to_string(field)],
+          Map.has_key?(props, key),
+          into: %{},
+          do: {field, Map.fetch!(props, key)}
+
+    names = Enum.map(Map.keys(given), &Atom.to_string/1)
+
+    dumped =
+      try do
+        Xenia.Contract.dump(contract, given)
+      rescue
+        error in ArgumentError ->
+          reraise ArgumentError,
+                  "Xenia component #{inspect(id)}: #{Exception.message(error)}",
+                  __STACKTRACE__
+      end
+
+    # Replace them (under either key) with their dumped values.
+    props
+    |> Map.drop(Map.keys(given) ++ names)
+    |> Map.merge(Map.take(dumped, names))
   end
 
   # Encodes a value as JSON, with the component id in errors.

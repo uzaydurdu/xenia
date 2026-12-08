@@ -33,6 +33,20 @@ export interface LiveViewHook {
 /** The payload argument: optional when the event's payload may be undefined. */
 type PayloadArgs<Payload> = undefined extends Payload ? [payload?: Payload] : [payload: Payload];
 
+/** One field of a contract, as Xenia.Contract.metadata/1 describes it (0.3.0). */
+export interface ContractField {
+  /** An Ecto type's name ("integer", "date", ...), "enum", "array", or "custom". */
+  readonly type: string;
+  /** An enum's values, as the server sends and accepts them. */
+  readonly values?: ReadonlyArray<string>;
+  /** An array's element type. */
+  readonly of?: ContractField;
+  readonly required?: true;
+}
+
+/** A contract's fields by name (0.3.0). */
+export type ContractDescription = { readonly [field: string]: ContractField };
+
 /**
  * The adapter's interface to Xenia, one per instance. A remount's new
  * instance gets a new `ctx`; the old one is dead.
@@ -50,13 +64,19 @@ export interface Ctx<Events extends Record<string, any> = Record<string, any>> {
    * Pass it to `fetch` and to listeners outside `el`, and they clean themselves up.
    */
   readonly signal: AbortSignal;
+  /**
+   * The island's contract (0.3.0), from `data-xenia-contract`,
+   * or null without one. Frozen; islands of one tag share it.
+   */
+  readonly contract: ContractDescription | null;
   /** True from mount until destruction begins, while the element is in the page. */
   isAlive(): boolean;
   /** Sends a declared event. The page maps it to a LiveView event (`on_<name>`). */
   emit<Name extends keyof Events & string>(name: Name, ...payload: PayloadArgs<Events[Name]>): void;
   /**
    * Sends a declared event and resolves with the server's reply
-   * (`{:reply, map, socket}` from `handle_event`).
+   * (`{:reply, map, socket}` from `handle_event`). Rejects when a typed
+   * event's contract refused the payload; `error.refused` holds the reasons.
    */
   call<Name extends keyof Events & string, Reply = Record<string, any>>(
     name: Name,
@@ -132,6 +152,13 @@ export function createHooks(adapters: Record<string, AnyAdapter>): Record<string
 
 /** One adapter as one LiveView hook, e.g. for a co-located hook's `export default`. */
 export function adapterHook(adapter: AnyAdapter, hookName?: string): HookDefinition;
+
+/**
+ * Xenia's debug level for this tab, kept in sessionStorage as `xenia:debug`:
+ * `true` reports problems, `"trace"` also logs every event and call, `false`
+ * turns Xenia's diagnostics off. Unset, Xenia follows LiveView's debug setting.
+ */
+export function setDebug(level: boolean | "trace"): void;
 
 /** Publishes an app-wide value; adapters that consume `name` get it as a prop. */
 export function setProvider(name: string, value: unknown): void;

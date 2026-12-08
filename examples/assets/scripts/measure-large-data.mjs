@@ -78,7 +78,7 @@ await page.evaluate(() => {
           try {
             return update.apply(this, args)
           } finally {
-            record(this.canvas.closest("[data-xenia-props]")?.id, "Chart.js update", performance.now() - start)
+            record(this.canvas.closest("[data-xenia-adapter]")?.id, "Chart.js update", performance.now() - start)
           }
         }
         proto.__timed = true
@@ -88,7 +88,7 @@ await page.evaluate(() => {
 })
 
 // The bytes of one action: commands to the right chart, and the rest of the
-// frames (mostly the left chart's data-xenia-props).
+// frames (mostly the left chart's data prop).
 function bytesOf(received) {
   let total = 0
   let commands = 0

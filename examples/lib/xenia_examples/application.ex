@@ -7,6 +7,10 @@ defmodule XeniaExamples.Application do
 
   @impl true
   def start(_type, _args) do
+    # In development, a server log line for an event that changed no assigns
+    # (Xenia.EventLog). dev_routes is set only in config/dev.exs.
+    if Application.get_env(:xenia_examples, :dev_routes), do: Xenia.EventLog.attach()
+
     children = [
       XeniaExamplesWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:xenia_examples, :dns_cluster_query) || :ignore},

@@ -13,7 +13,9 @@
  * - Client → server events: the adapter calls `ctx.emit(name, payload)`;
  *   events must be declared in `adapter.events` and bound to a Phoenix
  *   event name in the container's `data-xenia-events` attribute. Optional
- *   per-event debounce keeps only the latest payload.
+ *   per-event debounce keeps only the latest payload. Pushed from the
+ *   XeniaCall element the server renders inside the container, never from
+ *   the container itself (see push()).
  * - Client → server → client calls: `ctx.call(name, payload)` sends the same
  *   kind of event and returns a Promise of the server's reply
  *   (`{:reply, map, socket}`), pushed from the XeniaCall element.
@@ -61,6 +63,16 @@
  * Props without a handler are assigned directly: `instance[key] = value`.
  */
 
+import { readContract, refusedBy, refusedError } from "./contract.js";
+import {
+  measureEnd,
+  measureStart,
+  reportProblem,
+  shapeOf,
+  trace,
+  tracing,
+} from "./debug.js";
+import { noteDestroyed, noteMounted, watchDuplicateIds } from "./identity.js";
 import { isMac, matchShortcut, readShortcuts } from "./shortcuts.js";
 import { decodeProps, changedKeys, jsonEqual } from "./props.js";
 import {
@@ -88,6 +100,12 @@ const liveControllers = new Set();
 
 /** Windows already listening for LiveView navigation. */
 const registeredWindows = new WeakSet();
+
+/** adapterHook hooks that have mounted and not yet been released. */
+const hostedHooks = new Set();
+
+/** Documents already sweeping after each LiveView patch (watchRemovals()). */
+const sweptDocuments = new WeakSet();
 
 /**
  * Adapter names known to be registered: every createHooks() key, plus the
@@ -308,13 +326,6 @@ function registerAdapterChecker() {
   }
 }
 
-/** True for `{...}` objects: the payloads LiveView's JS `push` can send. */
-function isPlainObject(value) {
-  if (value === null || typeof value !== "object") return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 /**
  * Converts an adapter value into the string stored by an HTML input.
  */
@@ -457,7 +468,13 @@ export class Controller {
 
     // --- Queues ---------------------------------------------------------
     this.commands = []; // commands waiting for a ready instance
-    this.pendingEvents = new Map(); // event name → { timer, serverEvent, payload }
+    this.pendingEvents = new Map(); // event name → { timer, serverEvent, payload, name, debounce, replaced }
+
+    // --- Diagnostics (debug.js) ------------------------------------------
+    this.reportedUnbound = new Set(); // events already reported as unbound
+    this.reportedUnacknowledged = new Set(); // server events already reported as unacknowledged
+    this.inFlight = new Set(); // events pushed and not yet acknowledged (transmit())
+    this.outbox = undefined; // events waiting for the XeniaCall hook to mount (push())
 
     // --- Providers ------------------------------------------------------
     this.consumes = normalizeConsumes(adapter.consumes);
@@ -487,7 +504,9 @@ export class Controller {
    * `hook.el` itself. Called once per mount generation.
    */
   createMountTarget() {
-    const el = document.createElement("div");
+    // The container's own document, not the global one: the same realm as
+    // the page (an iframe, or a test's jsdom).
+    const el = this.hook.el.ownerDocument.createElement("div");
     el.style.width = "100%";
     el.style.height = "100%";
 
@@ -530,7 +549,7 @@ export class Controller {
     if (!loading) return null;
 
     if (!this.frame) {
-      const frame = document.createElement("div");
+      const frame = this.hook.el.ownerDocument.createElement("div");
       frame.setAttribute("data-xenia-frame", "");
       frame.style.display = "grid";
       frame.style.width = "100%";
@@ -572,10 +591,16 @@ export class Controller {
     // refused by that page's addEventListener.
     const view = this.hook.el.ownerDocument?.defaultView;
     const aborter = new (view?.AbortController ?? AbortController)();
+    const container = this.hook.el;
 
     const ctx = {
       id: this.hook.el.id,
       hook: this.hook,
+
+      /** The island's contract description, or null (see contract.js). */
+      get contract() {
+        return readContract(container);
+      },
 
       /** Aborted once this instance's destruction begins: cancels fetches, removes listeners. */
       signal: aborter.signal,
@@ -631,8 +656,8 @@ export class Controller {
    *
    * Explicit Phoenix props always win.
    */
-  readProps() {
-    this.serverProps = decodeProps(this.hook.el, this.serverProps);
+  readProps({ fresh = false } = {}) {
+    this.serverProps = decodeProps(this.hook.el, this.serverProps, { fresh });
 
     const fromProviders = {};
 
@@ -694,6 +719,7 @@ export class Controller {
     liveControllers.add(this);
 
     let instance;
+    let started = null; // measureStart(): the "mount" measure (debug.js)
 
     try {
       if (this.unsubscribers.length === 0) {
@@ -708,11 +734,14 @@ export class Controller {
           );
       }
 
-      const props = this.readProps();
+      // Parsed again: the previous instance's library may have changed the
+      // objects it was given (see decodeProps).
+      const props = this.readProps({ fresh: true });
 
       this.props = props;
       this.mountProps = props;
 
+      started = measureStart();
       instance = await this.adapter.mount(this.el, props, this.ctx);
     } catch (error) {
       if (this.state === State.DESTROYED) return;
@@ -733,6 +762,7 @@ export class Controller {
 
     this.instance = instance;
     this.state = State.MOUNTED;
+    measureEnd(this.hook.el, "mount", started);
 
     // The island is up: the placeholder goes (kept hidden for a retry).
     if (this.loading) this.loading.hidden = true;
@@ -771,7 +801,6 @@ export class Controller {
     liveControllers.delete(this);
 
     this.el.remove();
-    this.source?.remove();
     this.hook.el.removeEventListener?.("keydown", this.onKeydown, true);
     this.instance = undefined;
   }
@@ -802,11 +831,18 @@ export class Controller {
 
     if (this.state === State.MOUNTING) return;
 
+    const started = measureStart();
+    let dispatched;
     try {
-      this.dispatchChanges(prev, next);
+      dispatched = this.dispatchChanges(prev, next);
     } catch (error) {
       console.error("[Xenia] Adapter update failed:", error);
       this.crash("update", error, () => this.destroy());
+      return;
+    }
+
+    if (dispatched.length > 0) {
+      measureEnd(this.hook.el, `update:${dispatched.join(",")}`, started);
     }
   }
 
@@ -842,7 +878,6 @@ export class Controller {
     }
 
     this.el.remove();
-    this.source?.remove();
     this.hook.el.removeEventListener?.("keydown", this.onKeydown, true);
     this.instance = undefined; // release for GC and block stale use
   }
@@ -874,7 +909,11 @@ export class Controller {
     if (!serverEvent) return;
 
     const message = String(error?.message ?? error);
-    this.push(serverEvent, { id: this.hook.el.id, phase, message });
+    this.push(
+      serverEvent,
+      { id: this.hook.el.id, phase, message },
+      { crash: phase },
+    );
   }
 
   /**
@@ -894,7 +933,7 @@ export class Controller {
     );
     if (!template?.content) return;
 
-    const node = document.createElement("div");
+    const node = container.ownerDocument.createElement("div");
     node.setAttribute("data-xenia-crashed", "");
     node.style.height = "100%";
     if (this.frame) node.style.gridArea = "1 / 1";
@@ -936,7 +975,11 @@ export class Controller {
     event.stopPropagation();
 
     this.flushEvents();
-    this.sendEvent(match.event, { shortcut: match.combo });
+    this.sendEvent(
+      match.event,
+      { shortcut: match.combo },
+      { shortcut: match.combo },
+    );
   }
 
   /**
@@ -981,7 +1024,13 @@ export class Controller {
         return;
       }
 
+      const traced = tracing();
+      if (traced) {
+        trace(this.hook.el, `received command "${name}" ${shapeOf(payload)}`);
+      }
+      const started = measureStart(traced);
       handler(this.instance, payload, this.ctx);
+      measureEnd(this.hook.el, `command:${name}`, started);
     } catch (error) {
       console.error("[Xenia] Adapter command failed:", error);
       this.crash("command", error, () => this.destroy());
@@ -1027,6 +1076,7 @@ export class Controller {
     const { serverEvent, problem } = this.serverEventFor(name);
     if (problem === "undeclared")
       console.warn(`[Xenia] Undeclared event: "${name}"`);
+    if (problem === "unbound") this.reportUnbound(name);
     if (!serverEvent) return;
 
     const debounce = this.adapter.events[name]?.debounce ?? 0;
@@ -1040,24 +1090,68 @@ export class Controller {
       return;
     }
 
-    // A new emit always supersedes a pending one of the same name.
+    // A new emit always supersedes a pending one of the same name. How many
+    // it replaced is only for the trace (debug.js).
     const previous = this.pendingEvents.get(name);
+    let replaced = 0;
     if (previous) {
       clearTimeout(previous.timer);
       this.pendingEvents.delete(name);
+      replaced = previous.replaced + 1;
     }
 
     if (debounce === 0) {
-      this.sendEvent(serverEvent, payload);
+      this.sendEvent(serverEvent, payload, { name });
       return;
     }
 
-    const timer = setTimeout(() => {
+    const event = { serverEvent, payload, name, debounce, replaced };
+    event.timer = setTimeout(() => {
       this.pendingEvents.delete(name);
-      this.sendEvent(serverEvent, payload); // re-checks isAlive()
+      this.sendEvent(serverEvent, payload, event); // re-checks isAlive()
     }, debounce);
 
-    this.pendingEvents.set(name, { timer, serverEvent, payload });
+    this.pendingEvents.set(name, event);
+  }
+
+  /**
+   * Category 2, missing binding (the lifecycle guard): the adapter emitted
+   * an event the page didn't bind, so it was dropped. Silent unless Xenia's
+   * debugging is on (debug.js), as CLAUDE.md §4 says; then reported once
+   * per island and event. An event the page leaves unbound on purpose is
+   * normal, so the report offers that as a cause too.
+   */
+  reportUnbound(name) {
+    if (this.reportedUnbound.has(name)) return;
+
+    let bound = [];
+    try {
+      const bindings = this.hook.el.getAttribute("data-xenia-events");
+      bound = Object.keys(JSON.parse(bindings ?? "{}") ?? {});
+    } catch {
+      // serverEventFor() already reported unreadable bindings.
+    }
+
+    const reported = reportProblem({
+      category: "missing binding",
+      // Often intended (an island sends only what its page binds), so not
+      // a warning.
+      severity: "info",
+      island: this.hook.el,
+      observed: `emitted "${name}", but the page binds no LiveView event to it.`,
+      effect:
+        "Xenia dropped it, so the server never heard it. " +
+        "Reported once per island and event.",
+      causes: [
+        `the tag has no on_${name}="..." (a declared tag), or <.xenia> ` +
+          `has no "${name}" key in its events={...};`,
+        `a misspelled key: this island binds ` +
+          (bound.length ? bound.map((b) => `"${b}"`).join(", ") : "none") +
+          ";",
+        "it's intended: an island sends only the events its page binds.",
+      ],
+    });
+    if (reported) this.reportedUnbound.add(name);
   }
 
   /**
@@ -1097,17 +1191,15 @@ export class Controller {
    * the page (`on_<name>`). It is never debounced, and pending events go
    * first, so a call can't overtake input it depends on.
    *
-   * It is pushed from the XeniaCall element the server renders inside the
-   * container, with that hook's public `pushEvent`, which returns the reply.
-   * LiveView locks the element an event is pushed from until the reply, and
-   * locking the container can revert its props (see sendEvent()). The call
-   * element is never patched, so locking it is harmless. Without it (no
-   * XeniaCall hook registered, or a server-rendered container without one),
-   * the container's own hook pushes, as a fallback.
+   * It is pushed like any event (see push()): from the XeniaCall element
+   * the server renders inside the container, whose hook's public
+   * `pushEvent` returns the reply.
    *
-   * Rejects when the event isn't declared or bound, or when LiveView rejects
-   * the push (disconnected, the server crashed). An adapter awaiting a call
-   * checks `ctx.isAlive()` before using the reply, as with any async work.
+   * Rejects when the event isn't declared or bound, when LiveView rejects
+   * the push (disconnected, the server crashed) or when a typed_event's
+   * contract refused the payload (error.refused holds the reasons).
+   * An adapter awaiting a call checks `ctx.isAlive()` before using the reply,
+   * as with any async work.
    *
    * @param {string} name    Adapter event name.
    * @param {*}      payload Data sent to the server.
@@ -1127,18 +1219,49 @@ export class Controller {
 
     this.flushEvents();
 
-    // The call element's hook mounts in the same LiveView patch as the
-    // container's; if a call comes during mount, it may be a tick behind.
-    let callHook = this.callHook();
-    if (
-      !callHook &&
-      this.hook.el.querySelector?.(":scope > [data-xenia-call]")
-    ) {
+    // The XeniaCall hook mounts just after the container's (see push()); a
+    // call made during mount waits one microtask for it, after any event
+    // already waiting (push()'s outbox drains first).
+    let from = this.pusher();
+    if (!from) {
       await Promise.resolve();
-      callHook = this.callHook();
+      from = this.pusher() ?? this.hook;
     }
 
-    return (callHook ?? this.hook).pushEvent(serverEvent, payload);
+    const traced = tracing();
+    const started = measureStart(traced);
+    const outcome = (text) =>
+      traced && this.traceCall(name, serverEvent, payload, started, text);
+
+    let reply;
+    try {
+      reply = await from.pushEvent(serverEvent, payload);
+    } catch (error) {
+      outcome(`rejected (${error?.message ?? error})`);
+      throw error;
+    }
+    measureEnd(this.hook.el, `call:${name}`, started);
+
+    // typed_event's reply when its contract refused the payload.
+    if (refusedBy(reply)) {
+      outcome(`refused: ${Object.keys(reply.xenia_refused ?? {}).join(", ")}`);
+      throw refusedError(name, reply.xenia_refused);
+    }
+
+    outcome(`replied ${shapeOf(reply)}`);
+    return reply;
+  }
+
+  /** The trace line for a call, once it has its outcome (debug.js). */
+  traceCall(name, serverEvent, payload, started, outcome) {
+    const took =
+      started === null
+        ? ""
+        : ` after ${Math.round(globalThis.performance.now() - started)} ms`;
+    trace(
+      this.hook.el,
+      `call "${name}" as "${serverEvent}" ${shapeOf(payload)}: ${outcome}${took}`,
+    );
   }
 
   /** The XeniaCall hook of this container's call element, if mounted. */
@@ -1151,60 +1274,220 @@ export class Controller {
    * The single place where events reach Phoenix. Skips sending if the
    * controller is no longer alive and logs errors instead of throwing.
    *
-   * Events are pushed from a hidden element of the core's (see
-   * eventSource()), not with `hook.pushEvent`. LiveView locks the element an
-   * event is pushed from until the server replies. Locking the container
-   * breaks props: when several events overlap, LiveView can restore a stale
-   * copy of the locked container on unlock, which reverts `data-xenia-props`
-   * to an older value (CLAUDE.md §6, M5 findings). The hidden element is
-   * never patched by LiveView, so locking it is harmless.
-   *
-   * `liveSocket.execJS` with a `push` command is LiveView's public API for
-   * this. It sends the payload's keys as the event's params, so it needs a
-   * plain object; anything else, and hooks without a liveSocket (tests), use
-   * `hook.pushEvent`.
-   *
    * @param {string} serverEvent Phoenix event name.
    * @param {*}      payload     Event data.
+   * @param {object} [origin]    What the trace says about it: the adapter's
+   *   event `name`, or the `shortcut`; its `debounce`, how many emits it
+   *   `replaced`, and whether a flush sent it early (`flushed`).
    */
-  sendEvent(serverEvent, payload) {
+  sendEvent(serverEvent, payload, origin = {}) {
     if (!this.ctx.isAlive()) return;
-    this.push(serverEvent, payload);
-  }
-
-  /** The transport itself (see sendEvent()), without the liveness check. */
-  push(serverEvent, payload) {
-    try {
-      const liveSocket = this.hook.liveSocket;
-
-      if (typeof liveSocket?.execJS === "function" && isPlainObject(payload)) {
-        liveSocket.execJS(
-          this.eventSource(),
-          JSON.stringify([["push", { event: serverEvent, value: payload }]]),
-        );
-      } else {
-        this.hook.pushEvent(serverEvent, payload);
-      }
-    } catch (error) {
-      console.error(`[Xenia] Failed to send event "${serverEvent}":`, error);
-    }
+    this.push(serverEvent, payload, origin);
   }
 
   /**
-   * The hidden element events are pushed from (see sendEvent()). Created on
-   * first use inside the container, next to the adapter's element; it
-   * belongs to the core, not the adapter, and survives remounts. A <span>
-   * has no `value` property and no attributes, so LiveView adds nothing to
-   * the payload.
+   * The transport (see sendEvent()), without the liveness check. Events,
+   * shortcuts and crash reports are all pushed from the XeniaCall element
+   * the server renders inside every container, as calls are (see call()),
+   * with that hook's public `pushEvent`. Its Promise tells Xenia whether the
+   * server acknowledged the event (see transmit()).
+   *
+   * Never from the container's own hook: LiveView locks the element an
+   * event is pushed from until the server replies, and when several events
+   * overlap, it can restore a stale copy of a locked container on unlock,
+   * which reverts `data-xenia-props` (CLAUDE.md §6, M5 findings). The
+   * XeniaCall element is never patched, so locking it is harmless.
+   *
+   * Its hook mounts in the same LiveView pass as the container's, just
+   * after it (LiveView mounts hooks in document order, synchronously), so
+   * an event emitted during mount waits one microtask for it, in order with
+   * the ones after it. A container without the element (markup Xenia didn't
+   * render, tests) pushes from its own hook, and so does one whose XeniaCall
+   * hook never mounts (createHooks' hooks not registered).
    */
-  eventSource() {
-    if (!this.source?.isConnected) {
-      this.source = document.createElement("span");
-      this.source.hidden = true;
-      this.hook.el.appendChild(this.source);
+  push(serverEvent, payload, origin = {}) {
+    if (this.outbox) {
+      this.outbox.push([serverEvent, payload, origin]);
+      return;
     }
 
-    return this.source;
+    const from = this.pusher();
+    if (from) {
+      this.transmit(from, serverEvent, payload, origin);
+      return;
+    }
+
+    this.outbox = [[serverEvent, payload, origin]];
+    queueMicrotask(() => {
+      const waiting = this.outbox;
+      this.outbox = undefined;
+      const from = this.pusher() ?? this.hook;
+      for (const [event, data, about] of waiting) {
+        this.transmit(from, event, data, about);
+      }
+    });
+  }
+
+  /**
+   * The hook to push from: the XeniaCall hook, `undefined` while its
+   * element is there but its hook hasn't mounted yet, or the container's
+   * own hook when there is no such element.
+   */
+  pusher() {
+    const own = this.callHook();
+    if (own) return own;
+
+    const element = this.hook.el.querySelector?.(":scope > [data-xenia-call]");
+    return element ? undefined : this.hook;
+  }
+
+  /**
+   * Pushes one event and follows its outcome. LiveView's `pushEvent`
+   * resolves once the server has handled the event, and rejects when it
+   * couldn't send it (disconnected) or got no reply (an error, a timeout).
+   * Nothing is printed in production: an outcome shows in the trace, and an
+   * event the server didn't acknowledge is reported with debugging on
+   * (reportUnacknowledged()). While waiting, the event is in `inFlight`, so
+   * a disconnect can report it at once (noteDisconnected()).
+   */
+  transmit(from, serverEvent, payload, origin) {
+    const traced = tracing();
+    const started = measureStart(traced);
+
+    let sent;
+    try {
+      sent = from.pushEvent(serverEvent, payload);
+    } catch (error) {
+      console.error(`[Xenia] Failed to send event "${serverEvent}":`, error);
+      return;
+    }
+
+    const flight = { serverEvent, origin };
+    this.inFlight.add(flight);
+
+    Promise.resolve(sent).then(
+      () => {
+        this.inFlight.delete(flight);
+        measureEnd(
+          this.hook.el,
+          `event:${origin.name ?? serverEvent}`,
+          started,
+        );
+        if (traced)
+          this.traceEvent(
+            serverEvent,
+            payload,
+            origin,
+            "acknowledged",
+            started,
+          );
+      },
+      (error) => {
+        this.inFlight.delete(flight);
+        const why = error?.message ?? String(error);
+        if (traced)
+          this.traceEvent(
+            serverEvent,
+            payload,
+            origin,
+            `rejected (${why})`,
+            started,
+          );
+        this.reportUnacknowledged(flight, why);
+      },
+    );
+  }
+
+  /**
+   * The trace line for an event, once its outcome is known (debug.js), as
+   * for a call: `sent "change" as "chart_changed" {value: string}, after a
+   * 300 ms debounce: acknowledged after 4 ms`.
+   */
+  traceEvent(serverEvent, payload, origin, outcome, started) {
+    const { name, shortcut, crash, debounce, replaced = 0, flushed } = origin;
+    let line = crash
+      ? `sent its crash (${crash}) as "${serverEvent}"`
+      : `sent ${shortcut ? `shortcut "${shortcut}"` : `"${name}"`} as "${serverEvent}" ${shapeOf(payload)}`;
+
+    if (debounce) {
+      line += flushed
+        ? `, early: flushed before its ${debounce} ms debounce ended`
+        : `, after a ${debounce} ms debounce`;
+    }
+    if (replaced > 0) {
+      line += `, which replaced ${replaced} earlier emit${replaced === 1 ? "" : "s"}`;
+    }
+
+    const took =
+      started === null
+        ? ""
+        : ` after ${Math.round(globalThis.performance.now() - started)} ms`;
+    trace(this.hook.el, `${line}: ${outcome}${took}`);
+  }
+
+  /**
+   * Category 3, unacknowledged event (the lifecycle guard): an event the
+   * server never acknowledged. Reported once per island and event, only
+   * while the island is alive (an event flushed while leaving a page may
+   * lose its reply, which is no news), and only with debugging on.
+   *
+   * Dropped while disconnected is expected (LiveView drops events while it
+   * reconnects), so that is info; anything else is a warning: most often
+   * the LiveView crashed handling it (no `handle_event` clause for it, or
+   * the handler raised), which the page doesn't show, because LiveView
+   * rejoins quietly.
+   */
+  reportUnacknowledged(flight, why) {
+    if (!this.ctx.isAlive()) return;
+
+    const { serverEvent, origin } = flight;
+    if (this.reportedUnacknowledged.has(serverEvent)) return;
+
+    const what = origin.crash
+      ? `its crash report "${serverEvent}"`
+      : origin.shortcut
+        ? `shortcut "${origin.shortcut}" (sent as "${serverEvent}")`
+        : `"${origin.name}" (sent as "${serverEvent}")`;
+    const offline = /not connected|no connection/i.test(why);
+
+    const reported = reportProblem({
+      category: "unacknowledged event",
+      severity: offline ? "info" : "warning",
+      island: this.hook.el,
+      observed: offline
+        ? `couldn't send ${what}: its LiveView wasn't connected.`
+        : `sent ${what}, but the server never acknowledged it (${why}).`,
+      effect: offline
+        ? "LiveView drops events while it reconnects, so the server never " +
+          "got it. Reported once per island and event."
+        : "It may never have been handled, so the island and the server " +
+          "may now disagree. Reported once per island and event.",
+      causes: offline
+        ? [
+            "the connection dropped (the network, or the server restarting);",
+            'an island that must resend its state after a reconnect consumes "connection" and sends it again on "connected".',
+          ]
+        : [
+            `the LiveView has no handle_event clause for "${serverEvent}", so it crashed and rejoined;`,
+            "the handler raised;",
+            "the connection dropped, or the reply timed out (a slow handler).",
+          ],
+    });
+    if (reported) this.reportedUnacknowledged.add(serverEvent);
+  }
+
+  /**
+   * The island's LiveView disconnected or crashed (adapterHook's
+   * disconnected()). An event still waiting for its acknowledgement won't
+   * get one, so it is reported now rather than at its timeout, 30 s later.
+   */
+  noteDisconnected() {
+    for (const flight of this.inFlight) {
+      this.reportUnacknowledged(
+        flight,
+        "its LiveView disconnected or crashed before replying",
+      );
+    }
   }
 
   /**
@@ -1226,7 +1509,10 @@ export class Controller {
 
     for (const event of pending) {
       if (!this.ctx.isAlive()) break;
-      this.sendEvent(event.serverEvent, event.payload);
+      this.sendEvent(event.serverEvent, event.payload, {
+        ...event,
+        flushed: true,
+      });
     }
   }
 
@@ -1366,8 +1652,11 @@ export class Controller {
    *
    * @param {object} prev Props the adapter currently reflects.
    * @param {object} next Props to apply.
+   * @returns {string[]} The keys dispatched, for the "update" measure.
    */
   dispatchChanges(prev, next) {
+    const dispatched = [];
+
     for (const key of changedKeys(prev, next)) {
       if (this.state !== State.MOUNTED) break;
       if (this.remountRequested) break;
@@ -1377,7 +1666,10 @@ export class Controller {
       if (superseded) continue;
 
       this.dispatch(key, next[key]);
+      dispatched.push(key);
     }
+
+    return dispatched;
   }
 
   /**
@@ -1537,6 +1829,18 @@ export function adapterHook(adapter, hookName) {
       // Its hook exists, so later checks needn't look further.
       registeredAdapters.add(name);
 
+      // Category 6, cleanup gap: an island outside JavaScript removed is
+      // released after the next patch (watchRemovals()).
+      hostedHooks.add(this);
+      watchRemovals(this.el.ownerDocument);
+
+      // Diagnostics (identity.js): where the island sits, to spot one that
+      // LiveView replaced where an update was meant; and LiveView's own
+      // duplicate-id report, to name the islands in it.
+      this._xeniaName = name;
+      this._xeniaParent = noteMounted(this.el, name);
+      watchDuplicateIds(this.el.ownerDocument?.defaultView);
+
       // Starts the island. A retry in the <:error> slot calls it again, for
       // a fresh controller on the same element.
       const start = () => {
@@ -1605,6 +1909,7 @@ export function adapterHook(adapter, hookName) {
     // starts with it too.
     disconnected() {
       this._xeniaConnection = "disconnected";
+      this._xeniaController?.noteDisconnected();
       this._xeniaController?.update();
     },
 
@@ -1614,20 +1919,86 @@ export function adapterHook(adapter, hookName) {
     },
 
     destroyed() {
-      this._xeniaObserver?.disconnect();
-      this._xeniaObserver = undefined;
+      // Already released by the sweep (an island outside JavaScript
+      // removed): LiveView calls this at the next navigation, and nothing is
+      // left to do. Not an identity change either.
+      if (this._xeniaDestroyed) return;
 
-      // Unregister the event listener before tearing down the controller.
-      if (this._xeniaHandler !== undefined) {
-        this.removeHandleEvent(this._xeniaHandler);
-        this._xeniaHandler = undefined;
-      }
-
-      this._xeniaDestroyed = true;
-      this._xeniaController?.destroy();
-      this._xeniaController = undefined;
+      noteDestroyed(this.el, this._xeniaName, this._xeniaParent);
+      releaseHook(this);
     },
   };
+}
+
+/**
+ * Tears an adapterHook hook down, once: the lazy observer, the command
+ * subscription, then the controller (its destroy is idempotent). From
+ * LiveView's destroyed(), or from the sweep for an island outside
+ * JavaScript removed.
+ */
+function releaseHook(hook) {
+  hook._xeniaDestroyed = true;
+  hostedHooks.delete(hook);
+
+  hook._xeniaObserver?.disconnect();
+  hook._xeniaObserver = undefined;
+
+  // Unregister the event listener before tearing down the controller.
+  if (hook._xeniaHandler !== undefined) {
+    hook.removeHandleEvent(hook._xeniaHandler);
+    hook._xeniaHandler = undefined;
+  }
+
+  hook._xeniaController?.destroy();
+  hook._xeniaController = undefined;
+}
+
+/**
+ * Category 6, cleanup gap (the lifecycle guard, Stage D). LiveView calls a
+ * hook's destroyed() only when a patch discards its element, or when the
+ * view goes. An island that JavaScript outside LiveView removed (a library,
+ * `innerHTML`) is never discarded by a patch, so its library would keep
+ * running, with its listeners, until the next navigation (CLAUDE.md §6
+ * "Lifecycle integrity").
+ *
+ * LiveView dispatches `phx:update` on the document after every patch, and
+ * the mounted() and destroyed() calls of that patch run synchronously just
+ * after it. So a microtask queued from it sees the patch settled: a hosted
+ * island whose element is still out of the page then was removed by
+ * someone else, and is released through the same teardown as destroyed().
+ * An element moved synchronously (a library re-parenting it) is back in
+ * the page by then. One listener per document; no observer.
+ */
+function watchRemovals(doc) {
+  if (!doc || sweptDocuments.has(doc)) return;
+  sweptDocuments.add(doc);
+
+  let queued = false;
+  doc.addEventListener("phx:update", () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      for (const hook of [...hostedHooks]) {
+        if (hook.el.ownerDocument !== doc || hook.el.isConnected) continue;
+        reportProblem({
+          category: "cleanup gap",
+          island: hook.el,
+          observed: "was removed from the page by JavaScript outside LiveView.",
+          effect:
+            "Xenia destroyed it, so its library stops. If the server " +
+            "still renders it, LiveView puts it back, as a new island, " +
+            "the next time it re-renders that part of the page.",
+          causes: [
+            "app or library code removed or replaced it (element.remove(), innerHTML, replaceChildren);",
+            "a library moved it out of the page (a modal, a portal) and hasn't put it back yet;",
+            "to remove an island, stop rendering it on the server (:if), and LiveView destroys it.",
+          ],
+        });
+        releaseHook(hook);
+      }
+    });
+  });
 }
 
 /**
@@ -1675,17 +2046,19 @@ export function createHooks(registry) {
     // We keep the last value during LiveView navigation.
   };
 
-  // The element ctx.call pushes from (see Controller.call()): a hidden span
-  // the server renders inside each container that binds events. Its public
+  // The element events and calls are pushed from (see Controller.push()): a
+  // hidden span the server renders inside every container. Its public
   // pushEvent returns the server's reply. Registered automatically.
   hooks.XeniaCall = {
     mounted() {
       callHooks.set(this.el, this);
     },
 
-    destroyed() {
-      callHooks.delete(this.el);
-    },
+    // Not removed on destroyed(): LiveView destroys a removed container's
+    // child hooks before the container's own, and the container's destroy
+    // still flushes its pending events from here while the view is connected
+    // (a destroyed hook's pushEvent still works then). The map is weak, so
+    // the entry goes with the element.
   };
 
   // Tells a layout's persistent part (Xenia.Persistent) which page is shown.

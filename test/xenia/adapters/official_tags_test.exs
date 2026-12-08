@@ -44,6 +44,11 @@ defmodule Xenia.OfficialTagsTest do
     end
   end
 
+  # The props the adapter gets: <.xenia>'s data-xenia-props, or a declared
+  # tag's data-xenia-prop-<name> attributes (Xenia.Test merges both).
+  defp props(element),
+    do: element |> LazyHTML.attributes() |> hd() |> Xenia.Test.__decode_props__()
+
   for {module, fun, adapter, required} <- @tags do
     test "<.#{fun}> renders the #{adapter} adapter's container" do
       html =
@@ -58,7 +63,7 @@ defmodule Xenia.OfficialTagsTest do
       assert Jason.decode!(attr(element, "data-xenia-events")) == %{"error" => "failed"}
 
       for {key, value} <- unquote(Macro.escape(required)) do
-        assert Jason.decode!(attr(element, "data-xenia-props"))[to_string(key)] ==
+        assert props(element)[to_string(key)] ==
                  Jason.decode!(Jason.encode!(value))
       end
     end
@@ -82,7 +87,7 @@ defmodule Xenia.OfficialTagsTest do
       html = render_component(Function.capture(unquote(module), unquote(fun), 1), attrs)
       element = container(html, "post_x")
 
-      assert Jason.decode!(attr(element, "data-xenia-props"))[unquote(prop)] == unquote(value)
+      assert props(element)[unquote(prop)] == unquote(value)
 
       assert element |> LazyHTML.query("input[data-xenia-field]") |> LazyHTML.attribute("name") ==
                ["post[x]"]

@@ -1,16 +1,66 @@
-export function decodeProps(el, prev = {}) {
-  const raw = el.getAttribute("data-xenia-props");
+/** Where one attribute per prop puts each prop (declared tags, 0.3.0). */
+const PROP_ATTRIBUTE = "data-xenia-prop-";
 
-  if (raw === null) return {};
+/**
+ * The last parse of each props attribute, by element: `{ raw, value }`.
+ * An attribute whose text didn't change gives the same value object again,
+ * so it is neither parsed nor deep-compared (jsonEqual's `a === b`): with
+ * one attribute per prop, a `type` change next to a 50,000-point `data`
+ * parses and compares only `type`.
+ */
+const parsed = new WeakMap();
 
+function parse(el, name, raw, fresh) {
+  let cache = parsed.get(el);
+  if (!cache) parsed.set(el, (cache = new Map()));
+
+  const last = cache.get(name);
+  if (!fresh && last?.raw === raw) return last.value;
+
+  const value = JSON.parse(raw);
+  cache.set(name, { raw, value });
+  return value;
+}
+
+/**
+ * The server's props for an island: the `data-xenia-props` object
+ * (`<.xenia props={...}>`), plus one `data-xenia-prop-<name>` attribute per
+ * prop (declared tags render those, so LiveView sends only the props that
+ * changed). Unreadable props keep `prev`, with a warning.
+ *
+ * `fresh` parses every attribute again, for a mount: a library may have
+ * changed the objects it was given (Chart.js patches its data arrays), and a
+ * new instance must start from the server's values.
+ *
+ * @param {Element} el
+ * @param {object} [prev]
+ * @param {{ fresh?: boolean }} [options]
+ */
+export function decodeProps(el, prev = {}, { fresh = false } = {}) {
   try {
-    const value = JSON.parse(raw);
+    let props = {};
 
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      throw new TypeError("Expected a JSON object");
+    const raw = el.getAttribute("data-xenia-props");
+    if (raw !== null) {
+      const value = parse(el, "data-xenia-props", raw, fresh);
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        throw new TypeError("Expected a JSON object");
+      }
+      props = { ...value };
     }
 
-    return value;
+    for (const { name, value } of el.attributes ?? []) {
+      if (name.startsWith(PROP_ATTRIBUTE)) {
+        props[name.slice(PROP_ATTRIBUTE.length)] = parse(
+          el,
+          name,
+          value,
+          fresh,
+        );
+      }
+    }
+
+    return props;
   } catch (error) {
     console.warn("[Xenia] Invalid props:", error);
     return prev;

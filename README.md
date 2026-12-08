@@ -29,7 +29,7 @@ Xenia needs Elixir 1.15 or later, Phoenix 1.8 and LiveView 1.2. Add it to
 the deps in `mix.exs`:
 
 ```elixir
-{:xenia, "~> 0.2.1"}
+{:xenia, "~> 0.3.0"}
 ```
 
 Then:
@@ -141,8 +141,11 @@ short README.
 | Files from a component, through a LiveView upload | `ctx.upload("photos", files)` | [File uploads][ex-uppy] |
 | A web component | nothing: props are set as properties | [Rating][ex-rating] |
 | The adapter inside the page that uses it | `adapter={colocated(".Chart")}` | [Island in a page][ex-colocated] |
+| Dates, enums and numbers typed on both sides | `contract: Xenia.Contract.new(day: :date)` | [Typed contracts][ex-contracts] |
 | TypeScript | `Adapter<Chart, Props, Events>` | [A typed island][ex-typed] |
 | Tests for a page with an island | `import Xenia.Test` | [islands_test.exs][ex-tests] |
+| Tests for an adapter, without a server | `mountAdapter(adapter, {props})` from `"xenia/testing"` | [Testing an adapter][guide-testing] |
+| To know why an island misbehaves | `setDebug(true)`, `Xenia.EventLog.attach()` | [Debugging][ex-debugging] |
 | Pages and layouts from folders | `page.ex`, `layout.ex`, `[id]/` | [File-based routing][ex-routing] |
 
 To run them all:
@@ -167,6 +170,9 @@ mix setup && mix phx.server   # then open localhost:4000
 [ex-rating]: https://github.com/uzaydurdu/xenia/tree/main/examples/lib/xenia_examples_web/app/rating
 [ex-colocated]: https://github.com/uzaydurdu/xenia/tree/main/examples/lib/xenia_examples_web/app/colocated
 [ex-typed]: https://github.com/uzaydurdu/xenia/tree/main/examples/lib/xenia_examples_web/app/typed
+[ex-contracts]: https://github.com/uzaydurdu/xenia/tree/main/examples/lib/xenia_examples_web/app/contracts
+[ex-debugging]: https://github.com/uzaydurdu/xenia/tree/main/examples/lib/xenia_examples_web/app/debugging
+[guide-testing]: https://hexdocs.pm/xenia/wrapping-a-library.html#testing-an-adapter
 [ex-tests]: https://github.com/uzaydurdu/xenia/blob/main/examples/test/xenia_examples_web/islands_test.exs
 [ex-routing]: https://github.com/uzaydurdu/xenia/tree/main/examples/lib/xenia_examples_web/app/routing
 
@@ -236,6 +242,7 @@ yours; the container around it belongs to LiveView.
 | `signal` | an `AbortSignal` aborted at destroy: pass it to `fetch` and to listeners on `document` |
 | `setFormValue(value)` | write the component's form value |
 | `upload(name, files)` | send files through a LiveView upload |
+| `contract` | the island's `Xenia.Contract`, described (`ctx.contract.room.values`), or `null` |
 | `id`, `hook` | the component's id; the raw LiveView hook |
 
 **App-wide values** reach every adapter that `consumes` them.
@@ -331,12 +338,16 @@ Monaco? Its workers need a profile of their own: see `Xenia.Adapters.Monaco`.
 - **Surface UI:** islands work in `~F` templates. For adapters next to a
   component, use its `.hooks.js` file: see
   [In a Surface app](guides/wrapping-a-library.md#in-a-surface-app).
+- **An island misbehaves** (it starts over, an event goes missing, nothing
+  updates): see [When an island misbehaves](guides/troubleshooting.md).
 
 ## Guides
 
 - [Wrapping any JavaScript library](guides/wrapping-a-library.md): an
   adapter step by step, then forms, testing, TypeScript and large data
 - [What Xenia owns, what your adapter owns](guides/ownership-boundary.md)
+- [When an island misbehaves](guides/troubleshooting.md): six kinds of
+  island bug, what Xenia reports for each, and the fix
 - [Building pages from folders](guides/app-folder.md)
 - [Icons, notifications and languages](guides/icons-notifications-languages.md)
 - [The examples app](https://github.com/uzaydurdu/xenia/tree/main/examples)

@@ -309,7 +309,7 @@ defmodule Mix.Tasks.Xenia.GenTest do
       html = Phoenix.LiveViewTest.render_component(meter, id: "m", level: 3)
 
       assert html =~ ~s(phx-hook="Meter")
-      assert html =~ ~s(data-xenia-props="{&quot;level&quot;:3}")
+      assert html =~ ~s(data-xenia-prop-level="3")
     end
 
     test "without props or events, the adapter has neither section" do

@@ -1,5 +1,119 @@
 # Changelog
 
+## 0.3.0 (2026-12-08)
+
+### Typed contracts
+
+- **`Xenia.Contract`: one declaration of the fields that cross between
+  Elixir and JavaScript, used both ways.** Ecto types, or an Ecto schema
+  with the fields that cross listed (`only:`), plus `{:enum, values}`:
+
+      @booking Xenia.Contract.new([day: :date, guests: :integer, room: {:enum, [:single, :double]}],
+                 required: [:day]
+               )
+
+  - **Props:** `contract: @booking` on a declared tag (or
+    `<.xenia contract={...}>`) dumps the props it declares: a `Date` arrives
+    as `"2026-11-07"`, `:double` as `"double"`, and a form's `"3"` is cast
+    first, so it arrives as the number 3.
+  - **The description, for the adapter:** `ctx.contract` (for example
+    `ctx.contract.room.values`), so a `<select>` is built from the contract
+    instead of listing the rooms again.
+  - **Events and calls:** `typed_event "check_room", @booking, :check_room`
+    (`use Xenia.Contract.Events`) casts the payload before your function
+    sees it. A refused payload never reaches it: the server logs why, and
+    an adapter's `ctx.call` rejects with the reasons in `error.refused`.
+  - Integers beyond ±(2^53 - 1) are refused both ways: JavaScript can't
+    hold them exactly. Needs Ecto (an optional dependency). Example:
+    `/contracts`.
+
+### Less over the wire
+
+- **A declared tag sends only the props that changed.** Tags from
+  `use Xenia.Components` (the official adapters' included) render one
+  `data-xenia-prop-<name>` attribute per prop instead of one
+  `data-xenia-props` object, so LiveView's change tracking sends a changed
+  prop alone. On `/large-data`, switching a 10,000-point chart from bars to
+  a line sent 109 KB before and 1.6 KB now, and Xenia skips parsing an
+  attribute that didn't change. Adapters see no difference. `<.xenia>`
+  still renders `data-xenia-props`. **If your tests read
+  `data-xenia-props` from a declared tag's HTML,** use
+  `Xenia.Test.xenia_props/2`, which reads both forms.
+
+### Testing an adapter
+
+- **`mountAdapter` from `"xenia/testing"`** runs an adapter in a test the
+  way a page does, through the same hook and rules, without Phoenix or a
+  server: `island.emitted` (each event, with the LiveView event the page
+  bound), `island.formValue`, `island.setProps(...)`, `island.command(...)`,
+  replies for `ctx.call`, `island.crashes`, `island.destroy()`. It needs a
+  DOM (jsdom, or a browser). The wrapping guide's "Testing an adapter"
+  shows it; it's typed.
+
+### Knowing why an island misbehaves
+
+- **`setDebug`, Xenia's debugging switch** (from `"xenia"`). Xenia
+  reports problems with islands in the browser console. Until it's set,
+  Xenia follows LiveView's own debugging (`liveSocket.enableDebug()`),
+  which LiveView turns on by itself on `localhost`: so reports show in
+  local development, and not in production. `setDebug(true)` and
+  `setDebug(false)` choose for the browser tab, and the console can too:
+  `sessionStorage.setItem("xenia:debug", "false")`. The first report: an
+  event an adapter emits that the page didn't bind is named once per
+  island and event, with the attribute that would bind it, as an info
+  message, because leaving an event unbound is often intended. With
+  debugging off, nothing changes.
+- **`setDebug("trace")`** also prints a line for every event, call and
+  command between an island and the server: which event, the LiveView
+  event it became, and the keys and types of its data, never the values;
+  for a debounced event, how many emits it replaced; for a call, the reply
+  and how long it took. Each island's mount, prop updates, commands and
+  calls show in the browser's Performance panel as `xenia:<id>:...`. Only
+  `setDebug` turns it on; following LiveView's debugging never does.
+- **Islands replaced where an update was meant are reported.** With
+  debugging on, an island that LiveView destroyed and mounted again in one
+  update, most often because its `id` changed (built from a counter, a
+  timestamp or a list index), is named with the old and new ids, once,
+  and once more if its id keeps changing. It's an info message, since
+  paging through records or switching tabs changes an id on purpose.
+  Xenia never changes the id or remounts by itself.
+- **Duplicate ids name the islands.** When LiveView reports "Multiple IDs
+  detected" and islands are among them, Xenia adds a warning naming them:
+  a `Xenia.push_to/4` to that id reaches every one.
+- **Events the server never acknowledged are reported.** Every event,
+  call, shortcut and crash report now goes through the small element
+  Xenia renders inside each island, and LiveView's reply tells Xenia the
+  server got it. With debugging on, an event without one is a warning: the
+  LiveView has no `handle_event` clause for it, or the handler raised, so
+  the LiveView crashed and rejoined, which the page doesn't show. An event
+  lost while disconnected is info. The order of events, calls and
+  shortcuts is unchanged.
+- **An island removed by other JavaScript is cleaned up.** App code or a
+  library removing an island's element (`element.remove()`, `innerHTML`)
+  used to leave its library running, with its listeners, until the next
+  navigation: LiveView never called the hook's `destroyed()`. Now Xenia
+  destroys it after the next LiveView update, through the usual teardown,
+  once; with debugging on, it warns.
+- **`Xenia.EventLog`: events that changed nothing, in the server log.**
+  `Xenia.EventLog.attach()` in your application's `start/2`, in
+  development only, logs a LiveView event that was handled but changed no
+  assigns, so nothing re-rendered and no island got new props. Once per
+  LiveView and event, never its parameters, as info (an event that only
+  replies or sends a command changes nothing on purpose). Adds the
+  `telemetry` dependency, which every Phoenix app already has.
+- **A new guide, "When an island misbehaves":** six kinds of island bug,
+  from what you see to the fix, with what Xenia reports for each. It
+  states a rule for adapters: every change the user makes emits the
+  complete new state, including empty and `null`, never only the change.
+  Example: `/debugging`, five mistakes made on purpose.
+
+### Fixes
+
+- The elements Xenia creates for an island (`el`, the loading frame, the
+  error slot) come from the island's own document, not the global one:
+  right for an island in an iframe, and what lets `"xenia/testing"` run
+  in jsdom.
+
 ## 0.2.1 (2026-11-07)
 
 - **An official adapter for AG Grid Community** (MIT), the 17th:

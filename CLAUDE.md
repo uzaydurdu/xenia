@@ -13,16 +13,29 @@ and the contract is explicit. That is the architecture.
 the implementation so the API can be criticised cheaply.
 `docs/MENTOR_PROMPT.md` — session starter.
 
-**Current status (2026-11-01):**
-- **Released:** Xenia 0.1.0 and 0.1.1 (2026-10-25), 0.1.2 (2026-10-29), on
-  Hex, from the public repository `github.com/uzaydurdu/xenia`.
-- **0.2.0:** complete (CHANGELOG dated 2026-11-01), being published by the
-  author. The plan was `docs/NEXT_RELEASE.md`, local only.
-- **0.2.1 (2026-11-07), being published by the author:** the 17th
-  official adapter, AG Grid Community (§6 "Official adapters: AG Grid
-  Community"), and two fixes from the lifecycle guard's Stage A (§6
-  "Lifecycle integrity"): commands only for an island in the page, and
-  FullCalendar's `unselect` event.
+**Current status (2026-12-08):**
+- **Released:** Xenia 0.1.0 and 0.1.1 (2026-10-25), 0.1.2 (2026-10-29),
+  0.2.0 (2026-11-01) and 0.2.1 (2026-11-07), on Hex, from the public
+  repository `github.com/uzaydurdu/xenia`. 0.2.1 added the 17th official
+  adapter, AG Grid Community (§6 "Official adapters: AG Grid Community"),
+  and two fixes from the lifecycle guard's Stage A (§6 "Lifecycle
+  integrity").
+- **0.3.0 (CHANGELOG dated 2026-12-08, the day it was ready): complete,
+  on the `typed-contracts` branch, checked in a fresh app as Hex ships
+  it, waiting for the author's approval to publish.** The author asked
+  Claude to implement all of it (2026-12-03) and decided three questions:
+  - **typed contracts are public API** (`Xenia.Contract`, `typed_event`,
+    `contract:`, `ctx.contract`; §6 "Typed contracts");
+  - **one event transport**, gated on both browser suites passing (they
+    did): events, calls, shortcuts and crash reports leave from the
+    `XeniaCall` span, and are acknowledged (§4 Events);
+  - **a conformance kit,** `mountAdapter` from `"xenia/testing"` (§11).
+
+  Also in 0.3.0: one attribute per prop on declared tags (§6 "One
+  attribute per prop"), the lifecycle guard's Stage B (§4 Diagnostics:
+  `setDebug`, every category's report, the `"trace"` level, the cleanup-gap
+  release, `Xenia.EventLog`), the troubleshooting guide, and the
+  `/debugging` example. The plan is `docs/NEXT_RELEASE.md`, local only.
 
 Every milestone through M11 is complete, M8 is decided (a JS island, §2),
 and `examples/` holds a runnable examples app (§13). The paragraphs below
@@ -346,7 +359,9 @@ and what the core guarantees. Anything not written here is not promised.
   │  └───────────────────────┘  │
   └─────────────────────────────┘
   ```
-- `props` is the decoded `data-xenia-props`. Always an object, never null.
+- `props` is the decoded `data-xenia-props`, merged with one
+  `data-xenia-prop-<name>` attribute per prop (since 0.3.0, what declared
+  tags render; §6 "One attribute per prop"). Always an object, never null.
 - May return a Promise, for lazy-loaded libraries. While it is pending:
   - prop changes are recorded, not dispatched. When it resolves, the core
     dispatches every prop whose value differs from what mount received.
@@ -480,6 +495,15 @@ over accessing LiveView directly. Each instance gets its own `ctx`.
     (`DOMDebugger.getEventListeners`): one more on the page than off it,
     the same after five round trips, and one leaked per visit with
     `abortContext` emptied.
+- `ctx.contract` (0.3.0): the island's contract description,
+  read from `data-xenia-contract` (`Xenia.Contract.metadata/1`), or `null`
+  without one. Parsed once per distinct text and frozen, so islands of one
+  tag share one object; a re-rendered attribute is read again. An adapter
+  builds a `<select>` from `ctx.contract.room.values` instead of listing the
+  rooms again. Props aren't cast in JavaScript: the server dumps them with
+  the contract (§6 "Typed contracts").
+  - **Justification:** data on `ctx`, like `ctx.id`; no callback, so not a
+    lifecycle concept.
 - `ctx.hook`: the raw LiveView hook, the escape hatch. Use only when an
   integration needs a LiveView capability Xenia doesn't expose. References
   must not be retained across destroy or remount. Since `ctx.upload`, no
@@ -512,15 +536,31 @@ Two parties decide transport:
 
 Rules:
 
-- **Transport.** The core pushes events with LiveView's public
-  `liveSocket.execJS` and a `push` command, from a hidden `<span>` it keeps
-  inside the container, not with `hook.pushEvent` from the container.
+- **Transport (one transport, since 0.3.0).** Events, shortcuts and crash
+  reports leave the way calls do: with the public `pushEvent` of the
+  `XeniaCall` hook on the hidden `<span data-xenia-call>` the server
+  renders inside every container (Calls, below), never from the container.
   LiveView locks the element an event is pushed from until the reply; a
   locked container can get a stale copy of itself restored on unlock, which
-  reverts `data-xenia-props` (§6, M5 findings). Payloads that aren't plain
-  objects, and hooks without a `liveSocket`, still use `hook.pushEvent`.
+  reverts `data-xenia-props` (§6, M5 findings). The span is never patched,
+  so locking it is harmless.
+  - `pushEvent`'s Promise is the **acknowledgement**: it resolves once the
+    server handled the event, and rejects when LiveView couldn't send it
+    (disconnected) or got no reply (the LiveView crashed, a timeout). With
+    debugging on, an event never acknowledged is reported (Diagnostics,
+    category 3); a disconnect reports the ones in flight at once.
+  - An event emitted during mount waits one microtask for the span's hook,
+    in order with the ones after it. A container without the span (markup
+    Xenia didn't render, tests), or whose `XeniaCall` hook never mounts,
+    pushes from its own hook.
+  - Replaced (2026-12-03) the M5 transport, `liveSocket.execJS` with a
+    `push` command from a core-owned span, which couldn't tell whether the
+    server got the event. Gated on both browser suites passing (§6 "One
+    transport").
 - An event the page didn't bind is dropped silently, like an unbound `phx-`
-  binding. Emitting a name the adapter didn't declare in `events` logs a
+  binding. With Xenia's debugging on (by default in local development),
+  it's also reported, once per island and event (Diagnostics, below).
+  Emitting a name the adapter didn't declare in `events` logs a
   warning and is dropped, so typos show up in development.
 - Debounce is per logical event. `0` or absent sends immediately. Debounce
   keeps only the latest payload ("last write wins"). That is right for
@@ -538,6 +578,15 @@ Rules:
     must check what Local LiveView dispatches instead.
 - Pending events are also flushed before `remount`, and before `destroy` while
   the view is still connected (see destroy).
+- **Emit the complete new state** (a rule for adapters, written down in
+  0.3.0 from Stage A's missing-emit audit, §6 "Lifecycle integrity"):
+  every change the user makes emits the whole value, empty and `null`
+  included, never only what changed. Then the server never replays a
+  sequence, a lost or reordered event can't leave it wrong for good, and
+  clearing is just another value. The core can't check it (only the
+  adapter knows its library's callbacks), so it's in the guides
+  (`ownership-boundary.md`, `troubleshooting.md`) and checkable with the
+  conformance kit (§11 "Testing an adapter").
 
 #### Calls (adapter → server → adapter, 2026-10-25)
 
@@ -549,7 +598,8 @@ server it's plain Phoenix: `handle_event` returns `{:reply, map, socket}`.
   ordering rule as shortcuts.
 - **Transport:** the server renders a hidden
   `<span id="<id>-xenia-call" data-xenia-call phx-hook="XeniaCall">` inside
-  the container whenever the page binds an event (a call needs a binding).
+  every container (since 0.3.0; before, only when the page bound an
+  event), because every event now leaves from it (Events, above).
   `XeniaCall` is a built-in hook (`createHooks`); a call uses its public
   `pushEvent`, whose Promise is the reply. LiveView locks the element a
   hook event is pushed from: this span, never the container, so the M5
@@ -559,6 +609,11 @@ server it's plain Phoenix: `handle_event` returns `{:reply, map, socket}`.
 - **Rejects** when undeclared, unbound, from a dead ctx, or when LiveView
   rejects the push. The reply may arrive after the instance is gone: the
   adapter checks `ctx.isAlive()`, as with any async work.
+- **Rejects when a contract refused the payload** (0.3.0):
+  `typed_event` replies `%{xenia_refused: %{"day" => "can't be blank"}}`,
+  and the call rejects with an error whose `refused` holds those reasons.
+  Without the reply, LiveView resolves a `{:noreply, socket}` with `null`
+  (§6 "Typed contracts"). Plain events ignore replies.
 - **Justification.** Not a lifecycle concept (no new callback; it's
   transport, like `emit`), but it extends the contract, so it's written
   down here. Pull-style libraries ask for data and wait for the answer:
@@ -772,6 +827,177 @@ new lifecycle concept (§10 Tier 1 test holds).
   multitrack already declare an `error` event, so `on_error` would clash
   with their generated attribute. `loading`, `error` and `on_crash` are
   reserved in the DSL (`event :crash` would generate `on_crash`).
+
+#### Diagnostics (the lifecycle guard, Stage B, 2026-11-18)
+
+Reports that explain why an island misbehaves (`assets/core/debug.js`),
+on by default only in local development (below). Logging only, so not a
+lifecycle concept (§10).
+
+- **The switch:** `setDebug(level)` from `"xenia"`, with `level` one of
+  `true`, `"trace"` or `false` (the lifecycle guard's decision 2).
+  - Kept in `sessionStorage` as `xenia:debug` (the text `"true"`,
+    `"trace"` or `"false"`), so it lasts for the tab, and the console can
+    set the key directly.
+  - Unset, or set to text Xenia doesn't know, it follows LiveView's
+    `liveSocket.isDebugEnabled()`. Once set, it wins, `false` included.
+  - Read on every check, as LiveView reads its own flag, so a change
+    applies without a reload. It never throws; anything else passed to
+    `setDebug` warns and changes nothing.
+  - **On by default on localhost (found 2026-11-24).** LiveView's
+    `connect()` calls `enableDebug()` when the host is `localhost` or
+    `*.localhost`, unless `isDebugDisabled()` (1.2.12 and 1.2.13). So,
+    unset, Xenia's reports show in local development and not in
+    production. Decided 2026-11-24 (option A): keep following LiveView,
+    and print a report about something often intended with
+    `console.info` (`severity: "info"`), keeping `console.warn` for what
+    is surely wrong. The alternative, Xenia off until `setDebug`, would
+    have hidden the reports from most developers and undone decision 2.
+    `integrity.test.mjs` checks the default, so the nightly job notices
+    if a LiveView release changes it.
+- **Levels:** `true` prints problem reports, only when something is wrong.
+  `"trace"` also prints the traffic and records measures (below). Only
+  `setDebug` (or the key) gives `"trace"`: following LiveView gives `true`
+  at most, so localhost's default never floods the console.
+- **A report's format** (`reportProblem`): `[Xenia] <category>: island
+  "<id>" (adapter "<name>") <what was observed>`, then the effect, then
+  the possible causes, offered as possibilities, never as conclusions.
+  Categories use the six failure categories' names (§6 "Lifecycle
+  integrity").
+- **Missing binding (category 2):** an emit the page didn't bind is still
+  dropped, and reported once per island and event. The report names the
+  `on_<event>` attribute and the keys the island does bind, and says that
+  leaving an event unbound may be intended; for that reason it prints
+  with `console.info`, not as a warning. A report is used up only when
+  it printed, so turning debugging on later still reports. `ctx.call`
+  already rejects in this case, and an undeclared event keeps its own
+  warning. Tests: `test/js/debug.test.js` (15) and `debug_reports.test.js`
+  (10), mutation-checked.
+- **Identity change (category 5, `assets/core/identity.js`):** an island
+  LiveView replaced where an update was probably meant.
+  - **Seen without a LiveSocket option or an observer:** a hook's
+    `mounted()` records the island's parent, and its `destroyed()` the
+    departure; the first of a patch queues one microtask, which sees the
+    whole patch (§6 "Lifecycle integrity").
+  - **A slot** is a parent element and an adapter name. Exactly one
+    departure and one arrival in a slot, in one patch, is a swap; any
+    other count (a list growing, two swapped at once) stays quiet, and so
+    does a destroy and a mount in different patches (a navigation).
+  - **Two reports, each once per slot:** the first swap (a new id: "its
+    id changed from "a" to "b"", with what a stable id is; the same id:
+    the element around it was rebuilt), and a new id never seen in that
+    slot in 3 swaps in a row ("has had a new id in each of the last 3
+    updates", `FRESH_IN_A_ROW`). Ids seen before don't count, so tabs
+    switched back and forth never look like a changing id. A slot
+    remembers its last 20 ids (`SEEN_LIMIT`).
+  - **Info, not warnings** (decided 2026-12-02, Claude, under option A):
+    paging through records (`id={"chart-#{@record.id}"}`) and tabs give a
+    new id on purpose, and the reports show on localhost by default.
+  - Only reports: Xenia never rewrites an id or remounts by itself. With
+    debugging off at mount, an island isn't recorded, so it's never
+    reported later either.
+- **Duplicate ids:** LiveView already finds them, with its debugging on,
+  after every patch (`detectDuplicateIds`: a `console.error` and a
+  `phx:live-view:diagnostic` window event, code `dom.duplicate-id`,
+  metadata `{id, elements}`, 1.2.13). Xenia listens once per window and,
+  when islands are among the elements, warns (`console.warn`: always a
+  mistake) with them named, and that a `Xenia.push_to/4` to that id
+  reaches every one. It never scans the page itself.
+  - Tests: `test/js/debug_identity.test.js` (14, ten planted mistakes
+    caught), and two browser tests in `integrity.test.mjs` on
+    `/integrity`: `unstable-N` reported once, then once as a changing id
+    after three re-renders, never `stable`; and LiveView's real
+    duplicate-id event, with a copy of `stable` added, named in one
+    warning. Both fail on a build with the reports as warnings and on a
+    misspelled event name.
+- **Unacknowledged event (category 3, 0.3.0):** an event whose
+  `pushEvent` rejected (one transport, §4 Events), reported once per
+  island and event, only while the island is alive.
+  - A **warning** when the server never replied: most often the LiveView
+    had no `handle_event` clause for it, or the handler raised, and
+    LiveView rejoined quietly. **Info** when it couldn't be sent because
+    the LiveView wasn't connected: usually the network.
+  - LiveView's `disconnected()` on the island's hook reports the events
+    still in flight at once, not at their 30 s timeout.
+  - Tests: `test/js/event_transport.test.js` (14), and integrity test D on
+    `/integrity` (an event with no clause, reported as unacknowledged).
+- **Cleanup gap (category 6, 0.3.0):** an island that JavaScript outside
+  LiveView removed is now **released**, not only reported
+  (`watchRemovals` in `controller.js`).
+  - LiveView dispatches `phx:update` on the document after every patch,
+    and runs that patch's `mounted()`/`destroyed()` synchronously after
+    it. One listener per document queues one microtask, which sees the
+    patch settled: a hosted hook whose element is still out of the page
+    goes through the same teardown as `destroyed()` (`releaseHook`), so
+    its library stops and its signal aborts. An element a library moved
+    synchronously is back by then.
+  - The release happens with debugging off too; the warning only with it
+    on.
+  - **LiveView doesn't put a removed element back until it re-renders that
+    part of the page** (found on `/debugging`): an unchanged subtree is
+    sent as `data-phx-skip`, and the removed island stays gone. The report
+    says so ("the next time it re-renders that part of the page").
+  - Tests: `test/js/cleanup_gap.test.js` (6) and integrity test C (the
+    former `todo`), mutation-checked.
+- **Stale state (category 4, 0.3.0), on the server:** `Xenia.EventLog`
+  (`lib/xenia/core/event_log.ex`). `attach()` in the app's `start/2`, for
+  development only. It listens to LiveView's
+  `[:phoenix, :live_view, :handle_event, :stop]` telemetry, whose socket
+  lists the assigns the handler changed, and logs `[Xenia] stale state:
+  event "x" in MyLive was handled, but no assigns changed` at info level.
+  - Once per LiveView and event for the server's life (in
+    `:persistent_term`; `detach/0` forgets). Never the parameters. A
+    navigation isn't reported; events a LiveComponent handles aren't
+    checked.
+  - Info, because an event that only replies or only sends a command
+    changes nothing on purpose.
+  - Tests: `test/xenia/core/event_log_test.exs` (11), and the browser test
+    on `/debugging`, which reads the report in the console: Phoenix's dev
+    server streams its log there (`📡`, §6 "Code splitting"). That page
+    gives its event a new name per visit, because of the once-per-server
+    rule.
+- **The guide:** `guides/troubleshooting.md` ("When an island
+  misbehaves"), one section per category, starting from what the user
+  sees. The example: `/debugging`, one deliberate mistake per section
+  (`debugging.test.mjs`, 5).
+- **The trace (`"trace"`, `console.log` as LiveView's debug lines):** one
+  line per message between an island and the server, with the payload's
+  shape (`shapeOf`: keys and types, one level, at most 8 keys), never its
+  values, which may be anything the user typed.
+  - An event, once its outcome is known, not at each emit: `sent
+    "change" as "chart_changed" {value: string}, after a 300 ms debounce,
+    which replaced 7 earlier emits: acknowledged after 4 ms` (or
+    `rejected (...)`). A flush says `early: flushed before its 300 ms
+    debounce ended`. One line per push with the count is the spec's "a
+    line per emit" without a line per keystroke.
+  - A shortcut (`sent shortcut "mod+s" as "save"`) and an `on_crash`
+    report (`sent its crash (mount) as "..."`).
+  - A call, once it has its outcome: `replied {options: array(5)}`,
+    `refused: day, room` (the fields, not the messages), or `rejected
+    (...)`, each with its time.
+  - A command, before it runs: `received command "highlight" {index:
+    number}`.
+  - Not in the trace: payload values (an adapter opt-in was in the spec,
+    and isn't built), and the event's contract (only the server knows
+    which contract an event uses, §6 "Typed contracts").
+- **Measures (`"trace"`):** `performance.measure` as
+  `xenia:<id>:<step>`, shown in Chrome's Performance panel (Timings): the
+  adapter's `mount` until its instance, each `update:<props>` that ran a
+  handler (named after the props it applied), each `command:<name>`, and
+  the round trips of `event:<name>` (until acknowledged, since 0.3.0) and
+  `call:<name>`.
+- **The cost with debugging off** (measured 2026-11-18, the installed
+  Chrome through Playwright, the built bundles of pieces 2 and 3, median
+  of 7 runs of 20,000): one `sessionStorage` read per update, event and
+  command, about 0.2 µs; an update went from 0.90 to 1.32 µs, an emit from
+  0.48 to 0.77 µs, against a LiveView patch's median 1.3 ms (§6
+  "Lifecycle integrity"). LiveView reads its own flag the same way, on
+  every debug line and every patch. Tests: `debug_trace.test.js` (16, nine
+  planted mistakes caught), and a browser test in `integrity.test.mjs` on
+  the real LiveView page: an event traced as `{value: string}` with the
+  typed text in no console line, a command's line, and the `mount`,
+  `update:renders` and `command:ping` measures (it fails on a build whose
+  trace prints values).
 
 ### Known contract gaps — found by writing `EXAMPLE_APP.md`
 
@@ -1152,7 +1378,9 @@ command, from a hidden `<span>` of its own inside the container (§4 Events).
 LiveView never patches that element, so locking it is harmless. Verified on
 the same page: without the fix the rating snaps back to 0, with it the
 server's 4 stays. Any hook that pushes several events from an element
-LiveView patches is exposed to this.
+LiveView patches is exposed to this. (Since 0.3.0 the span is the
+server-rendered `XeniaCall` span, and events use its hook's `pushEvent`:
+the same protection, plus an acknowledgement; §6 "One transport".)
 
 **Files can't travel as events.** Xenia events are JSON. Uploading a
 wavesurfer recording needed `ctx.hook.upload` (LiveView's upload channel),
@@ -1929,7 +2157,7 @@ reached through a `types` condition before `default` in every
 `package.json` export. esbuild ignores `types` and keeps using `default`.
 Checked by `npm run types` in `mix check`: `test/types` has a JSDoc
 fixture (`core.js`) and a TypeScript one (`adapters.ts`). Each
-`@ts-expect-error` there is a mistake the types must catch (11 in the
+`@ts-expect-error` there is a mistake the types must catch (12 in the
 core fixture), so an unused one fails `tsc`. `check_package` checks every
 export condition's file is in the Hex package.
 
@@ -2034,7 +2262,66 @@ LiveView 1.2.13, Chromium):
   tag renders one literal attribute per prop instead of calling `<.xenia>`
   with a map. The JS side would read `data-xenia-prop-*` and could skip
   parsing and comparing a key whose raw string didn't change. A core
-  change: the author's decision (`docs/NEXT_RELEASE.md`).
+  change: the author's decision (`docs/NEXT_RELEASE.md`). **Built in
+  0.3.0** (§6 "One attribute per prop").
+
+### Typed contracts (verified 2026-11-07, public since 0.3.0)
+
+0.3.0 Stage A, steps 1–4. Public API since the author's decision of
+2026-12-03 (it was `@moduledoc false` until then); the docs sidebar lists
+`Xenia.Contract` and `Xenia.Contract.Events` under "Core: JS islands".
+One declaration (a keyword list of Ecto types, or a schema with `only:`),
+used both ways:
+- `Xenia.Contract`: `new/2`, `cast/2` (JS → Elixir), `dump/2` (Elixir →
+  JS), `metadata/1` (the description for JavaScript), `unknown_fields/2`.
+  Ecto is an optional dependency.
+- `typed_event "name", contract, :fun` (`use Xenia.Contract.Events`): a
+  `handle_event` clause that casts first. A refused payload is logged and
+  never reaches `fun`; the reply carries the reasons. Fields the contract
+  doesn't declare are logged at debug level.
+- `<.xenia contract={...}>` and the DSL's `contract:` dump the props the
+  contract declares, and render `data-xenia-contract`; `ctx.contract`
+  reads it (§4 ctx).
+
+Tests: `test/xenia/core/contract_test.exs`, `contract/events_test.exs`
+and `contract/props_test.exs` (25 and 6 doctests), `test/js/contract.test.js`
+(7), a types fixture, the examples' `/contracts` with
+`islands_test.exs` (2) and `e2e/contracts.test.mjs` (2).
+
+- **Decided by the author (2026-11-06):** integers beyond ±(2⁵³−1) are
+  refused both ways (`cast` errors, `dump` raises); an invalid event payload
+  is logged and refused; one attribute per prop joins 0.3.0.
+- **A typed form field crashed on its first `phx-change`.** The form holds
+  the submitted param, `"3"`, and `dump` refused it as an integer: the
+  LiveView crashed on every click. `dump` now casts first, so `"3"` dumps
+  as `3`, and the adapter gets a number back. That replaces adapter code
+  like the demo rating's `toRating`. Mutation-checked in the browser:
+  without the cast, the server raises `guests: "3" is not a valid
+  :integer`.
+- **A custom Ecto type's dump is for the database.** `Ecto.UUID` dumped
+  to 16 raw bytes, which JSON can't encode. Custom types use
+  `Ecto.Type.embedded_dump(type, value, :json)`, what Ecto stores in a
+  JSON column (the UUID's string). Enums keep `Ecto.Type.dump`, which
+  round-trips with `cast`.
+- **A refused call resolved with `null`.** LiveView resolves a hook's
+  `pushEvent` with the reply, `null` for `{:noreply, socket}`
+  (`pushHookEvent`), so `const {options} = await ctx.call(...)` threw a
+  `TypeError`. Hence the `xenia_refused` reply (§4 Calls). LiveView
+  accepts `{:reply, map, socket}` from any event (`channel.ex`), so plain
+  events are unaffected.
+- **Not in JavaScript (the plan changed after testing):** prop
+  casting (the server's dump already gives numbers) and an "undeclared
+  fields" warning on `ctx.emit` (only the server knows which contract an
+  event uses; `typed_event` logs them instead).
+- **Module attributes hold only escapable values,** so `normalize:` must
+  be `&Mod.fun/1`, not an anonymous `fn`, in a contract stored in `@booking`
+  (checked with `Macro.escape`).
+- **Testing notes:**
+  - since OTP 26, a printed map's key order isn't guaranteed: compare
+    fields, not `inspect` output;
+  - the global atom count isn't a reliable "no atom created" check under
+    async tests; check `String.to_existing_atom` of the refused value
+    raises.
 
 ### Lifecycle integrity (Stage A, verified 2026-11-07)
 
@@ -2059,7 +2346,8 @@ tests fail.
 - **An id that changes on every render** (category 5) is destroyed and
   mounted on every patch, as LiveView treats a new id as a new element; a
   stable id beside it is updated in place. Xenia can't tell this from
-  intent, so it's a diagnostic, never a fix.
+  intent, so it's a diagnostic, never a fix (built in Stage B: §4
+  Diagnostics, "Identity change").
 - **One microtask sees a whole patch.** In one patch the new root's mount
   runs first, the updates follow, then the old root's destroy, all before
   a microtask the mount queued. So pairing a destroy with a mount needs no
@@ -2067,19 +2355,24 @@ tests fail.
 - **`null` in a payload arrives as `nil`**, not as a missing key, and an
   empty payload as `%{}`.
 - **An unbound event** (category 2) is dropped silently: no push, no
-  message, as §4 says.
+  message, as §4 says. (Since Stage B, with Xenia's debugging on, it's
+  also reported; the test now turns Xenia's switch off, because on
+  localhost it follows LiveView's, which is on there.)
 - **An event with no `handle_event` clause** (category 3) crashes the
   LiveView. The browser shows nothing: LiveView rejoins quietly, the server
   starts over from `mount`, and islands with stable ids stay mounted; the
   fresh assigns arrive as ordinary prop updates. The push got no reply,
-  which Xenia can't see today (events go through `execJS`).
+  which Xenia couldn't see then (events went through `execJS`). **Since
+  0.3.0 it does:** one transport, and the unacknowledged-event report (§4
+  Events and Diagnostics).
 
-**Cleanup gap (category 6), reproduced.** A root removed by outside
-JavaScript is never destroyed until the next navigation. LiveView calls a
-hook's `destroyed()` only when a patch discards its element or the view
-goes, so the hook stays in the view, detached. Its library keeps its
-listeners, and the next render adds a second element and instance with the
-same id. Navigation then destroys both, each once.
+**Cleanup gap (category 6), reproduced. Fixed in 0.3.0** (§4 Diagnostics,
+"Cleanup gap"). A root removed by outside JavaScript was never destroyed
+until the next navigation. LiveView calls a hook's `destroyed()` only when
+a patch discards its element or the view goes, so the hook stays in the
+view, detached. Its library kept its listeners, and the next render added
+a second element and instance with the same id. Navigation then destroyed
+both, each once. Now a microtask after the next patch releases it.
 
 **A command could reach two instances. Fixed in 0.2.1.** The detached
 controller still ran commands, and once the replacement had mounted, one
@@ -2126,6 +2419,75 @@ component tree, assigns, callback traces with arguments and timing, and
 element inspection; a dev-only dependency on its own port (4007), and a
 browser extension. Its docs don't say whether a trace shows which assigns
 changed, and it has nothing for JavaScript hooks or client-side events.
+
+### One transport (verified 2026-12-03)
+
+The author's decision (2026-12-03): every event leaves from the
+`XeniaCall` span with its hook's `pushEvent`, as calls already did, **if**
+both browser suites still pass (§4 Events).
+- **The gate passed:** the examples' browser suite (86 of 86 then) and the
+  private demo's (96 of 96), which includes `/rating`, the page that found
+  the M5 lock revert. The span is never patched, so a lock on it can't
+  restore a stale container.
+- **What it gives:** an acknowledgement per event (category 3), a measure
+  per event's round trip, and one code path instead of two (`execJS` for
+  plain objects, `pushEvent` for the rest).
+- **The span is now rendered in every container,** not only when the page
+  binds an event: shortcuts and crash reports need it too.
+- **A container's destroy still flushes from the span,** although LiveView
+  destroys the span's hook first: a destroyed hook's `pushEvent` still
+  works while the view is connected (`event_transport.test.js`).
+
+### One attribute per prop (measured 2026-12-03)
+
+Declared tags (`use Xenia.Components`) render each prop as its own
+`data-xenia-prop-<name>` attribute, and the core merges them with
+`data-xenia-props` (`decodeProps` in `assets/core/props.js`). `<.xenia>`
+and `<.monaco>` still render the one `data-xenia-props` map: a map gives
+LiveView nothing to track (the spike, §6 "Large data").
+- **Measured** with `measure-large-data.mjs` on `/large-data`, 10,000
+  points: switching the chart's `type` sent about 109 KB before and
+  1.6 KB now, and the browser's parse of the unchanged `data` went to
+  0.0 ms (its text is cached, so it's neither parsed nor compared again).
+  Adding a point still sends the whole `data` (109 KB as a prop, 99 bytes
+  by command): only commands fix that.
+- **What LiveView's change tracking needs** (verified in the `Rendered`
+  dynamics: after a `type` change, `data-xenia-prop-data` is `nil`):
+  - each attribute's expression references `@prop` directly, with no
+    variable in between;
+  - the contract comes from a private function the `component` macro
+    generates (`__xenia_contract_<name>__`, over a module attribute), so
+    the expression has no assign that changes;
+  - an expression without assigns renders once
+    (`data-xenia-adapter={"Chart"}`);
+  - the assigns computed inside the function (`Xenia.Component.__island__/2`:
+    the id, the bindings, the events' JSON) count as changed on every
+    render. They're small; accepted.
+- **HEEx doesn't accept a remote component whose name starts with an
+  underscore** ("invalid tag"), so the container's contents (form inputs,
+  slots, the call span) live in `Xenia.Component.Contents.contents/1`.
+- **App tests that read `data-xenia-props` break** for declared tags.
+  `Xenia.Test.xenia_props/2` merges both forms; the browser tests use
+  `islandProps` (`examples/assets/e2e/props.mjs`). The CHANGELOG says so.
+
+### The conformance kit (2026-12-03)
+
+`mountAdapter` from `"xenia/testing"` (`assets/testing.js`, its own
+bundle, `priv/types/testing.d.ts`), the author's choice of shape. It
+builds the container the server would render, drives the same
+`adapterHook` and Controller a page uses, and stands in for LiveView:
+records events (`emitted`), crashes and uploads, answers calls
+(`replies`), and delivers props (`setProps`), commands, flushes,
+disconnects and destroy. Tests: `test/js/testing.test.js` (18), with four
+mutations caught (the empty-list filter, crash recording, merge vs
+replace, the mount wait), and `test/types/testing.ts`.
+- **It found a core bug:** the controller created `el`, the loading frame
+  and the error node with the global `document`, which a test passing its
+  own jsdom (or an iframe) doesn't have ("document is not defined"). They
+  now come from the container's `ownerDocument`, as `ctx.signal`'s
+  controller already did.
+- **It bundles its own copy of the core,** so a provider value is passed
+  as a prop (an explicit prop wins anyway).
 
 ### Subtraction study — completed
 
@@ -2573,7 +2935,7 @@ The README says when a plain hook is enough.
 | App folder | Folders define routes and layouts; `xenia_routes` generates plain `live` routes; no `parent:` or `layout:` | M9, the author's call: discovery made explicit declarations redundant |
 | App folder status | Not labelled experimental. The README marks it optional, and says JavaScript islands work in any LiveView without it | The author, 2026-10-27, after an outside critique. Labelling it would undercut the "new way to write Phoenix apps" choice (§2), and 0.x already allows API changes. The real risk is that it relies on LiveView behaviour that isn't promised (`__changed__`, sticky LiveViews); a planned nightly CI job against the newest LiveView covers it |
 | Installing into an existing app | `mix xenia.install --islands-only` (the author's name): only the `javascript`, `html_helpers` and `formatter` steps. It prints the code-splitting steps rather than editing an existing esbuild config. `mix xenia.gen.component` says to add the adapter to an existing `createHooks({...})` | 2026-10-30, 0.2.0 task 3. Verified on a customized `mix phx.new` app (its own `Hooks` spread, its own theme colour, its own LiveView), with the package as Hex ships it: exactly `app.js`, the web module and `.formatter.exs` changed (`...Hooks` kept); it compiled without warnings, was formatted, `mix test` passed 5/5; a generated island mounted next to the app's own hook, with no console errors. Tests: 3 in `xenia_install_test.exs`, 1 in `xenia_gen_test.exs` |
-| `Xenia.Test` | `lib/xenia/core/test.ex`: `xenia_props/2`, `render_xenia_event/4`, `assert_xenia_command/5` (macro), `xenia_call/5` (macro), on `LiveViewTest`'s `render_hook`, `assert_push_event` and `assert_reply` | 2026-10-30, 0.2.0 task 2. In `lib/`, not `test/`: apps import it in their own tests, and Mix never compiles a dependency's `test/` (the M9 `Xenia.Routes` lesson). `LazyHTML` (test-only) gets `@compile {:no_warn_undefined, LazyHTML}` and a runtime check with a clear message; it compiles without warnings in dev and prod. `assert_push_event` puts its event into a receive pattern, so the command's name is built first and pinned: unpinned, `"xenia:command:" <> id` with a variable id matches any island (a test plants that bug and fails). Tests: `test/xenia/core/test_helpers_test.exs` (8, on a real LiveView through `live_isolated`), and the examples' `islands_test.exs` (4) |
+| `Xenia.Test` | `lib/xenia/core/test.ex`: `xenia_props/2`, `render_xenia_event/4`, `assert_xenia_command/5` (macro), `xenia_call/5` (macro), on `LiveViewTest`'s `render_hook`, `assert_push_event` and `assert_reply`. Since 0.3.0 `xenia_props/2` merges `data-xenia-props` with the per-prop attributes, and raises for an element without `data-xenia-adapter` | 2026-10-30, 0.2.0 task 2. In `lib/`, not `test/`: apps import it in their own tests, and Mix never compiles a dependency's `test/` (the M9 `Xenia.Routes` lesson). `LazyHTML` (test-only) gets `@compile {:no_warn_undefined, LazyHTML}` and a runtime check with a clear message; it compiles without warnings in dev and prod. `assert_push_event` puts its event into a receive pattern, so the command's name is built first and pinned: unpinned, `"xenia:command:" <> id` with a variable id matches any island (a test plants that bug and fails). Tests: `test/xenia/core/test_helpers_test.exs` (8, on a real LiveView through `live_isolated`), and the examples' `islands_test.exs` (4) |
 | Lazy islands | `lazy="visible"` on `<.xenia>`, declared tags (reserved in the DSL) and `<.monaco>`; `data-xenia-lazy`; only `"visible"` so far | 2026-10-29, 0.2.0 task 1 step 1, implemented by the author. The Controller is created at once, and only `mount()` waits for the `IntersectionObserver` (§4 mount). `idle` and `media` only after `visible` has proven reliable. Example: `/lazy`; tests: `test/js/lazy.test.js` (7), Elixir (5), `examples/assets/e2e/lazy.test.mjs` (3). The observer callback uses its own `const`, because `destroyed()` clears `this._xeniaObserver`, and a browser may still deliver an entry queued before that |
 | Code splitting | Documented in the README ("Code splitting") and used by the examples app: `--splitting --format=esm --chunk-names=chunks/[name]-[hash]`, `<script type="module">`, and Monaco's workers in a second profile without splitting | 2026-10-29, 0.2.0 task 1 step 0. It comes before lazy islands, because a lazy island without splitting saves only the startup, not the download (§6 "Code splitting"). Xenia's own bundles need no change: they're ESM and import nothing |
 | Supported versions | Elixir `~> 1.15`, Phoenix `~> 1.8`, LiveView `~> 1.2`. CI runs `mix check` on the newest (Elixir 1.20.2, OTP 29), and compiles and tests on the oldest (Elixir 1.15.8, OTP 26.2.5) | 2026-10-27. The Elixir floor is every dependency's own minimum, and the suite passed there first in Docker (`hexpm/elixir:1.15.8-erlang-26.2.5.21`, 320 tests). LiveView was narrowed from `~> 1.1`, never tested on 1.1 |
@@ -2593,7 +2955,7 @@ The README says when a plain hook is enough.
 | Sitemap | `Xenia.Sitemap` plug from the router's routes; `sitemap/0` for pages with params; `sitemap: false` on layouts | The author, 2026-10-25. Uses what only the app folder knows: every page at compile time |
 | Calls | `ctx.call(name, payload)` → Promise of `{:reply, map, socket}`; declared and bound like events; pushed from a server-rendered hidden `XeniaCall` hook inside the container | The author, 2026-10-25, inspired by Next.js Server Actions, at island level. A second hook, not the container's, because a reply locks the element it's pushed from (§4 Calls, §6) |
 | Source layout | `lib/xenia/core/`, `lib/xenia/app/`, `lib/xenia/adapters/` (tests mirror it under `test/xenia/`). Adapters are namespaced `Xenia.Adapters.*`; core and app-folder modules keep their short names (`Xenia.Component`, `Xenia.Page`) | The author, 2026-10-25, before the first release, so the rename was free. A deliberate exception to "path mirrors module name" for `core/` and `app/`: users type those names constantly. Mirrors `assets/core/` and `assets/adapters/`. The docs sidebar uses the same groups |
-| Event transport | `liveSocket.execJS` with a `push` command, from a hidden core-owned element | M5. Avoids LiveView's lock on the container (§4 Events, §6) |
+| Event transport | One transport (0.3.0): events, calls, shortcuts and crash reports are pushed with the `XeniaCall` hook's `pushEvent`, from the hidden span the server renders in every container; its Promise is the event's acknowledgement | M5 used `liveSocket.execJS` from a core-owned span, to avoid LiveView's lock on the container (§4 Events, §6). Replaced in 0.3.0 by the author's decision (2026-12-03), gated on both browser suites passing (§6 "One transport") |
 | Custom elements | Supported as ordinary adapters; Xenia is not a conformance layer | M5, §10 |
 | Nightly CI | `.github/workflows/nightly.yml`, daily at 04:17 UTC (and by hand): Xenia's tests and the examples' browser tests on the newest releases in range: LiveView and Phoenix (`mix deps.update`), and each library (`examples/assets/scripts/newest-libraries.mjs`: `^<pinned>`, so the newest within the pinned major). GitHub emails a failure to whoever last changed the schedule | 2026-10-27. Fake libraries in the unit tests can't catch a library's API change, so this does. Rehearsed: 320 tests on Phoenix 1.8.16 / LiveView 1.2.13, and 44/44 browser tests in Linux Chromium with Chart.js 4.6.1 (the only library with a newer release in range that day; the suite has 50 since 2026-10-28) |
 | CI | GitHub Actions (`.github/workflows/ci.yml`) has four jobs: `check` (`mix check` on the newest Elixir/OTP, plus the committed bundle matching the sources), `oldest` (compile and test on Elixir 1.15.8 / OTP 26.2.5), `browser` (the examples app's Playwright tests, 50 since 2026-10-28, against its dev server, `npm run e2e:ci`), and `examples` (format, compile, test, build) | M5; the browser and oldest jobs since 2026-10-27. Before pushing, the browser job was rehearsed on a clean copy: 44/44 on macOS, and 44/44 in Linux Chromium (`mcr.microsoft.com/playwright:v1.62.1-noble`). Linux needed two changes: the terminal test now waits for xterm's screen (it draws on the next animation frame), and CI runs the test files one at a time (`--test-concurrency=1`), because the multitrack test timed out under the parallel load |
@@ -2603,7 +2965,14 @@ The README says when a plain hook is enough.
 | Form echoes | Adapter-owned (§6: echo suppression never in the core). Monaco keeps pending echoes; a custom element whose events fire only for user input needs none | M5.5 |
 | Files | `ctx.upload(name, files)` over LiveView's upload channel; logs and returns `false` instead of throwing | M5.5. Replaced the only `ctx.hook` use (wavesurfer) |
 | TypeScript declarations | `priv/types` (hand-written `.d.ts`): the generic `Adapter<Instance, Props, Events, Commands>`, `Ctx`, the core functions, and each official adapter; a `types` condition on every export; checked in `mix check` (`test/types`); JSDoc `/** @type {import("xenia").Adapter<...>} */` for plain JS, a `.ts` file otherwise | 0.2.0 task 4 (2026-11-01). The author's decision: the JSDoc comment, no `defineAdapter`. Types derived from the Elixir declaration wait for the typed-contracts track (§6 "TypeScript declarations") |
+| Typed contracts | `Xenia.Contract` (Ecto optional): `cast` JS → Elixir, `dump` Elixir → JS (cast first), `metadata` for `data-xenia-contract`; `typed_event`; `contract:` on `<.xenia>` and the DSL; `ctx.contract`; a refused `ctx.call` rejects with `error.refused` | 0.3.0 Stage A, steps 1–4 (2026-11-06/07): the author implemented, Claude tested. **Public API in 0.3.0,** the author's decision (2026-12-03) (§6 "Typed contracts") |
+| One attribute per prop | Declared tags render `data-xenia-prop-<name>` per prop; the core merges them with `data-xenia-props`, caching each attribute's parsed text; `<.xenia>` and `<.monaco>` keep the one map | 0.3.0, decided by the author (2026-11-06, with typed contracts), built by Claude (2026-12-03). A `type` change on a 10,000-point chart: 109 KB → 1.6 KB (§6 "One attribute per prop") |
+| Testing an adapter | `mountAdapter(adapter, options)` from `"xenia/testing"` (its own entry point and bundle): the real hook and Controller, with the kit standing in for LiveView; `emitted`, `crashes`, `uploads`, `formValue`, `setProps`, `command`, `flush`, `disconnect`/`reconnect`, `destroy` | 0.3.0, the author's choice of shape (2026-12-03). Documented in the wrapping guide's "Testing an adapter" (§6 "The conformance kit") |
+| Stale-state report | `Xenia.EventLog.attach()` in the app's `start/2`, for development only; an info log, once per LiveView and event, from LiveView's `handle_event` telemetry | 0.3.0 (the lifecycle guard's Elixir step). Not added by `mix xenia.install` yet: an app opts in with one line (§4 Diagnostics) |
+| Cleanup gap | An island removed by outside JavaScript is released a microtask after the next `phx:update`, through the same teardown as `destroyed()`; reported with debugging on | 0.3.0 (the lifecycle guard's Stage D). Never re-renders or re-adds anything: that stays LiveView's (§4 Diagnostics) |
+| Troubleshooting guide | `guides/troubleshooting.md`, one section per failure category, from what the user sees to the fix, with each report's text | 0.3.0. The ownership guide's "Debugging" links it; the examples' `/debugging` shows each report |
 | `ctx.signal` | One `AbortSignal` per instance, from the page's own window, aborted when its destruction begins (destroy, a replacing remount, a failed mount), before `adapter.destroy`; `ctx.remount()` itself aborts nothing | 0.2.0, implemented by the author (2026-11-01). §4 ctx |
+| Diagnostics switch | `setDebug(level)` from `"xenia"`, `level` one of `true`, `"trace"`, `false`; kept in `sessionStorage` as `xenia:debug`; unset, it follows LiveView's `isDebugEnabled()`, and once set it wins; `true` gives problem reports, `"trace"` also a line per event and call | The author, 2026-10-31 (the lifecycle guard's decision 2); built 2026-11-18 (§4 Diagnostics). No global object: an export, plus the `sessionStorage` key for the console |
 
 ### Consequences accepted
 
@@ -2694,6 +3063,7 @@ xenia/
     ownership-boundary.md
     app-folder.md
     icons-notifications-languages.md
+    troubleshooting.md  # when an island misbehaves: the six failure categories
     images/                 # the README banner (light and dark) and the mark, transparent
   examples/             # a runnable Phoenix app, one page per feature (not in the package)
   docs/                 # internal working documents, not in the package
@@ -2706,9 +3076,10 @@ xenia/
     FIRST_USER_BRIEF.md # the brief and question log for an outside user
   lib/xenia.ex          # Xenia: push_to/4
   lib/xenia/
-    core/               # the JS-island boundary: Xenia.Component (<.xenia>),
-                        #   Xenia.Components (the DSL), Xenia.Provider, Xenia.Shortcuts,
-                        #   Xenia.Test (helpers for apps' tests)
+    core/               # the JS-island boundary: Xenia.Component (<.xenia>; component/:
+                        #   the container's contents), Xenia.Components (the DSL),
+                        #   Xenia.Contract (+ contract/: typed_event), Xenia.Provider,
+                        #   Xenia.Shortcuts, Xenia.EventLog, Xenia.Test (helpers for apps' tests)
     app/                # pages from folders: Xenia.Page, Layout, Live, Persistent,
                         #   Routes (+ routes/: discovery), Metadata, Sitemap
     adapters/           # the official adapters' tags: Xenia.Adapters.Monaco, ...Tiptap, ...
@@ -2717,12 +3088,13 @@ xenia/
     index.js            # entry point for "xenia": the core
     monaco.js           # entry point for "xenia/monaco"
     <name>.js           # one entry point per official adapter ("xenia/tiptap", ...)
+    testing.js          # entry point for "xenia/testing": mountAdapter, for adapters' tests
     core/               # createHooks, diffing, ctx, provider store
     adapters/           # the seventeen official adapters and their shared.js
   test/
     fixtures/phoenix_1_8/  # a pristine mix phx.new's files, for xenia.install
     types/                 # tsc fixtures for priv/types (npm run types)
-  priv/static/          # built ESM, one bundle per entry point (18) — committed
+  priv/static/          # built ESM, one bundle per entry point (19) — committed
   priv/types/           # hand-written TypeScript declarations, one per entry point
   priv/templates/xenia.install/  # theme, grid, layout and home page for new apps
   mix.exs
@@ -2762,7 +3134,7 @@ xenia_demo/             # mix phx.new, depends on {:xenia, path: "../xenia"}
   also shows how it's made: a "How it's made" section of short snippets,
   `<.snippet title=... code={...}>` (`components/snippets.ex`), the code as
   a `~S` string so HEEx tags and braces show as they are (`~S'''` when the
-  code holds `~H"""`). Every example has one (37 pages); a browser test in
+  code holds `~H"""`). Every example has one (39 pages since 0.3.0's `/debugging`); a browser test in
   `examples.test.mjs` visits each example from the home page and fails if
   one shows no snippet. CI compiles, builds and browser-tests the
   examples (the `browser` job).
@@ -2808,4 +3180,5 @@ Module names should say what they do: `Xenia.Provider`, `Xenia.Component`.
    done 2026-10-25: `<:loading>` (§4 Loading and errors)
 4. ~~Adapter error boundaries — defined failure mode on `mount` throw~~ —
    done 2026-10-25: `<:error>`, `on_crash`, `data-xenia-retry` (§4 Failures)
-5. Typed props from the adapter declaration
+5. ~~Typed props from the adapter declaration~~ — done in 0.3.0: typed
+   contracts (`contract:` on a declaration, §6 "Typed contracts")

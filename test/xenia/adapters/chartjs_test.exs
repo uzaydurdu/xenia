@@ -25,13 +25,18 @@ defmodule Xenia.ChartjsTest do
     end
   end
 
+  # The props the adapter gets: <.xenia>'s data-xenia-props, or a declared
+  # tag's data-xenia-prop-<name> attributes (Xenia.Test merges both).
+  defp props(element),
+    do: element |> LazyHTML.attributes() |> hd() |> Xenia.Test.__decode_props__()
+
   test "renders the ChartJS adapter's container with type and data" do
     chart = render_chart(data: @sales)
 
     assert attr(chart, "phx-hook") == "ChartJS"
     assert attr(chart, "phx-update") == "ignore"
 
-    assert Jason.decode!(attr(chart, "data-xenia-props")) == %{
+    assert props(chart) == %{
              "type" => "bar",
              "data" => Jason.decode!(Jason.encode!(@sales))
            }
@@ -40,13 +45,13 @@ defmodule Xenia.ChartjsTest do
   # Left out, the theme comes from the app (consumes: ["theme"]); set, it wins.
   test "theme is sent only when given, including false" do
     refute Map.has_key?(
-             Jason.decode!(attr(render_chart(data: @sales), "data-xenia-props")),
+             props(render_chart(data: @sales)),
              "theme"
            )
 
     for theme <- ["light", false] do
       props =
-        render_chart(data: @sales, theme: theme) |> attr("data-xenia-props") |> Jason.decode!()
+        render_chart(data: @sales, theme: theme) |> props()
 
       assert props["theme"] == theme
     end
@@ -70,7 +75,7 @@ defmodule Xenia.ChartjsTest do
            }
 
     assert %{"type" => "line", "options" => %{"plugins" => %{"legend" => %{"display" => false}}}} =
-             Jason.decode!(attr(chart, "data-xenia-props"))
+             props(chart)
 
     assert Jason.decode!(attr(chart, "data-xenia-shortcuts")) == %{"mod+e" => "export"}
     assert attr(chart, "style") == "height: 300px"

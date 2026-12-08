@@ -2,7 +2,7 @@
 // A plain-JavaScript adapter typed with a JSDoc comment: the way most apps
 // will use Xenia's types. Nothing here runs; tsc only checks it.
 
-import { createHooks, adapterHook, setProvider, readProvider, subscribeProvider } from "xenia"
+import { createHooks, adapterHook, setProvider, readProvider, subscribeProvider, setDebug } from "xenia"
 
 /** A stand-in for a library's own type, as chart.js would provide. */
 class Gauge {
@@ -31,6 +31,8 @@ export const gauge = {
     ctx.emit("ready")
     fetch("/gauge.json", { signal: ctx.signal })
     el.ownerDocument.addEventListener("keydown", () => {}, { signal: ctx.signal })
+    const rooms = ctx.contract?.room?.values ?? []
+    rooms.map((room) => room.toUpperCase())
 
     // @ts-expect-error: an event the adapter doesn't declare
     ctx.emit("chnage", { value: 1 })
@@ -40,6 +42,8 @@ export const gauge = {
     ctx.emit("change")
     // @ts-expect-error: ctx has no such function
     ctx.emitt("change", { value: 1 })
+    // @ts-expect-error: the contract is read-only
+    ctx.contract = null
     // @ts-expect-error: a prop the server doesn't send
     props.valeu
 
@@ -111,6 +115,12 @@ export const one = adapterHook(gauge, "Gauge")
 createHooks({ Broken: { mount() {} } })
 
 setProvider("theme", "dark")
+
+setDebug(true)
+setDebug("trace")
+setDebug(false)
+// @ts-expect-error: not a debug level
+setDebug("verbose")
 /** @type {{value: string} | null} */
 const theme = readProvider("theme")
 const stop = subscribeProvider("theme", (value) => console.log(value))

@@ -14,7 +14,7 @@ the rest of the page stays server-rendered Phoenix.
 ```
 container — rendered by your LiveView, owned by LiveView and Xenia
 ┌──────────────────────────────────────┐   id, phx-hook, phx-update="ignore",
-│  el — created by Xenia,              │   data-xenia-props, data-xenia-events
+│  el — created by Xenia,              │   the props, data-xenia-events
 │       owned by your adapter          │
 │  ┌────────────────────────────────┐  │
 │  │ your library's DOM             │  │
@@ -23,7 +23,10 @@ container — rendered by your LiveView, owned by LiveView and Xenia
 ```
 
 `<.xenia>` and every declared tag render the **container**. LiveView keeps
-updating its attributes; that's how props travel. Xenia creates **`el`**
+updating its attributes; that's how props travel: `<.xenia>` as one
+`data-xenia-props` object, a declared tag as one `data-xenia-prop-<name>`
+attribute per prop, so a change to one prop sends only that prop. Your
+adapter gets the same props object either way. Xenia creates **`el`**
 inside it and hands it to your adapter's `mount`. LiveView never touches the
 children of the container, so `el` and everything in it are safe.
 
@@ -134,14 +137,22 @@ rejects, and its `signal` is aborted.
 - The adapter declares which events exist: `events: { change: { debounce: 300 } }`.
 - The page decides which LiveView event each one becomes: `on_change="..."`
   on a declared tag, or `events={%{change: "..."}}` on `<.xenia>`.
-- An event the page didn't bind is dropped. An event the adapter didn't
+- An event the page didn't bind is dropped. With Xenia's debugging on,
+  which it is by default in local development, it's also reported (see
+  Debugging, below). An event the adapter didn't
   declare logs a warning and is dropped.
 - Debounce is per event, and keeps the latest payload.
 - When a LiveView navigation starts, every pending debounced event is sent
   immediately, while the LiveView is still connected.
 - Payloads must be JSON. Xenia sends events from a small element of its own
   inside the container, which protects the container's props from a LiveView
-  lock issue when several events overlap.
+  lock issue when several events overlap, and tells Xenia when the server
+  has acknowledged each one (see Debugging).
+- **Emit the complete new state.** Every change the user makes emits the
+  whole new value, including empty and `null`, never only the change
+  ("added row 5"). Then a cleared field, an emptied list or an unticked
+  last row reaches the server like any other value, and one lost event
+  can't leave the server wrong for good.
 
 ## Calls
 
@@ -317,6 +328,117 @@ instances, their text and their undo history.
   again; if the server must know the value as soon as it reconnects, make
   the island a form field.
 
+## Debugging
+
+Xenia can report what went wrong with an island, in the browser console.
+Until you choose, it follows LiveView's own debugging
+(`liveSocket.enableDebug()`), which LiveView turns on by itself when the
+page is served from `localhost`. So in local development the reports are
+on, and in production they're off. To choose for yourself:
+
+```js
+import { setDebug } from "xenia";
+
+setDebug(true); // on, wherever the page is served from
+setDebug(false); // off, on localhost too
+setDebug("trace"); // on, plus a line for every message (below)
+```
+
+Or from the browser console, with no code change:
+`sessionStorage.setItem("xenia:debug", "false")` (or `"true"`), and
+`sessionStorage.removeItem("xenia:debug")` to follow LiveView again.
+Either way it lasts for that browser tab.
+
+With it on, an event your adapter emits that the page didn't bind is
+reported once per island and event. Leaving an event unbound is often what
+you want, so this one is an info message, not a warning:
+
+```text
+[Xenia] missing binding: island "sales-chart" (adapter "Chart") emitted "click", but the page binds no LiveView event to it.
+  Xenia dropped it, so the server never heard it. Reported once per island and event.
+  Possible causes:
+  - the tag has no on_click="..." (a declared tag), or <.xenia> has no "click" key in its events={...};
+  - a misspelled key: this island binds "change";
+  - it's intended: an island sends only the events its page binds.
+```
+
+It also reports an island that LiveView replaced where you probably meant
+it to update: in one LiveView update, one island of an adapter destroyed
+and another mounted in its place. LiveView treats a new `id` as a new
+element, so an id built from something that changes on each render (a
+counter, a timestamp, a random value, a list index) starts the library
+over every time, losing its selection, focus or undo history. Paging
+through records or switching tabs changes an id on purpose, so this is an
+info message too: once for each place on the page, and once more if the
+id keeps changing.
+
+```text
+[Xenia] identity change: island "chart-8" (adapter "Chart") was mounted where island "chart-7" was destroyed, in one LiveView update, where an update was probably meant.
+  Its adapter started over (destroy, then mount): what the library held, such as a selection, focus or undo history, was lost.
+  Possible causes:
+  - its id changed from "chart-7" to "chart-8". LiveView treats a new id as a new element: give the island an id from data that stays the same (a record's id), not from a counter, a list index, a timestamp or a random value;
+  - it's intended: the page shows a different island here (tabs, an :if).
+```
+
+Two islands with the same id are always a mistake. LiveView reports
+"Multiple IDs detected" itself; Xenia adds a warning that names the
+islands, because a `Xenia.push_to/4` to that id reaches every one of them.
+
+`setDebug("trace")` also prints a line for every message between an
+island and the server, with the keys and types of its data, never the
+values. Only `setDebug` turns it on; following LiveView never does:
+
+```text
+[Xenia] trace: island "sales-chart" (adapter "Chart") sent "click" as "bar_clicked" {index: number, label: string}
+[Xenia] trace: island "editor" (adapter "Monaco") sent "change" as "code_changed" {value: string, version: number}, after a 300 ms debounce, which replaced 7 earlier emits
+[Xenia] trace: island "country" (adapter "TomSelect") call "search" as "search_countries" {query: string}: replied {options: array(5)} after 41 ms
+[Xenia] trace: island "sales-chart" (adapter "Chart") received command "highlight" {index: number}
+```
+
+At that level, the browser's Performance panel also shows how long each
+island's mount, prop updates, commands and calls took, as `xenia:<id>:...`
+entries under Timings.
+
+With debugging on, Xenia also reports an event the server never
+acknowledged: the LiveView has no `handle_event` clause for it, or the
+handler raised, so the LiveView crashed and rejoined, which the page
+doesn't show. It's a warning, once per island and event; an event lost
+while the connection was down is info.
+
+```text
+[Xenia] unacknowledged event: island "editor" (adapter "Monaco") sent "save" (sent as "save_file"), but the server never acknowledged it (its LiveView disconnected or crashed before replying).
+```
+
+An island that JavaScript outside LiveView removed (app code, a library
+calling `element.remove()` or setting `innerHTML`) never gets LiveView's
+`destroyed()`. Xenia notices after the next LiveView update and destroys
+it through the usual teardown, so its library stops; with debugging on, it
+warns:
+
+```text
+[Xenia] cleanup gap: island "map" (adapter "Leaflet") was removed from the page by JavaScript outside LiveView.
+```
+
+### On the server
+
+One problem the browser can't see: an event that was handled but changed
+no assigns, so nothing re-rendered and no island got new props.
+`Xenia.EventLog` reports it in the server log, once per LiveView and
+event. Turn it on in your application's `start/2`, for development only
+(Phoenix 1.8 sets `dev_routes` only in `config/dev.exs`):
+
+```elixir
+if Application.get_env(:my_app, :dev_routes), do: Xenia.EventLog.attach()
+```
+
+```text
+[Xenia] stale state: event "filter_changed" in MyAppWeb.ProductsLive was handled, but no assigns changed.
+```
+
+It's info: an event that only replies or sends a command changes nothing
+on purpose. The [troubleshooting guide](troubleshooting.md) goes through each of these reports,
+with what usually causes it and the fix.
+
 ## What Xenia guarantees, and the tests that prove them
 
 Each of these is tested on every push, unit tests in Node and browser tests
@@ -340,4 +462,7 @@ releases of LiveView and of each official adapter's library.
 | Several props changed in one update cause one redraw (Chart.js). | [`chartjs.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/chartjs.test.js) |
 | `lazy="visible"` mounts, and downloads, nothing before the island is near the screen. | [`lazy.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/lazy.test.js), [`lazy.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/lazy.test.mjs) |
 | An island that consumes `connection` gets `"disconnected"` while its own LiveView is disconnected or rejoining after a crash, then `"connected"`, on the same instance. | [`connection.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/connection.test.js), [`connection.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/connection.test.mjs) |
+| An island that JavaScript outside LiveView removed is destroyed after the next LiveView update, once, and not again when LiveView navigates. | [`cleanup_gap.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/cleanup_gap.test.js), [`integrity.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/integrity.test.mjs) |
+| Every event, call, shortcut and crash report is sent from Xenia's own element, never from the container, in the order emitted. | [`event_transport.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/event_transport.test.js), [`lifecycle.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/lifecycle.test.mjs) |
+| A change to one prop of a declared tag sends only that prop. | [`components_test.exs`](https://github.com/uzaydurdu/xenia/blob/main/test/xenia/core/components_test.exs) |
 | A listener or `fetch` given `ctx.signal` is removed or cancelled when its island is destroyed, replaced, or fails to mount. Listeners never pile up across navigations. | [`signal.test.js`](https://github.com/uzaydurdu/xenia/blob/main/test/js/signal.test.js), [`listeners.test.mjs`](https://github.com/uzaydurdu/xenia/blob/main/examples/assets/e2e/listeners.test.mjs) |

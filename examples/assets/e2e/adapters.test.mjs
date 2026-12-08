@@ -10,6 +10,7 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import { isBrowserError } from "./console.mjs"
+import { islandProps } from "./props.mjs"
 
 const BASE = process.env.E2E_URL ?? "http://localhost:4002"
 const SETTLE = 500
@@ -169,11 +170,16 @@ test("tag picker: server search through ctx.call, without locking the container"
           if (target === container) window.probe.containerLocked++
           if (target === span) window.probe.callLocked++
         }
-        if (target === container && attributeName === "data-xenia-props") {
-          window.probe.placeholders.push(JSON.parse(container.dataset.xeniaProps).placeholder)
+        // <.tom_select> renders each prop as its own attribute.
+        if (target === container && attributeName === "data-xenia-prop-placeholder") {
+          window.probe.placeholders.push(JSON.parse(container.getAttribute(attributeName)))
         }
       }
-    }).observe(container, { attributes: true, subtree: true, attributeFilter: ["data-phx-ref-lock", "data-xenia-props"] })
+    }).observe(container, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ["data-phx-ref-lock", "data-xenia-prop-placeholder"],
+    })
   })
 
   // Each query's results come from the server's reply.
@@ -457,8 +463,7 @@ test("a form's tags: one input per tag, and removing them all reaches the server
   const { page, problems, close } = await open("/forms")
   const inputs = () =>
     page.$$eval("#post_tags > input[data-xenia-field]", (all) => all.map((i) => [i.name, i.value]))
-  const serverTags = async () =>
-    JSON.parse(await page.getAttribute("#post_tags", "data-xenia-props")).value
+  const serverTags = async () => (await islandProps(page, "#post_tags")).value
 
   assert.deepEqual(await inputs(), [["post[tags][]", ""]])
 

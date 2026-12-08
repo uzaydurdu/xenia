@@ -45,7 +45,27 @@ defmodule Xenia.Test do
   `view_or_html` is a LiveView under test, or HTML that contains the island.
   """
   def xenia_props(view_or_html, id) do
-    view_or_html |> attribute!(id, "data-xenia-props") |> Jason.decode!()
+    attributes = attributes(view_or_html, id)
+
+    unless List.keymember?(attributes, "data-xenia-adapter", 0) do
+      raise ArgumentError,
+            "the element #{inspect(id)} is not a Xenia island: it has no data-xenia-adapter"
+    end
+
+    __decode_props__(attributes)
+  end
+
+  # <.xenia> renders its props as one data-xenia-props object; a declared tag
+  # (use Xenia.Components) renders one data-xenia-prop-<name> per prop, so
+  # LiveView sends only the props that changed. The JavaScript core merges
+  # both, and so does this. `attributes` is a list of {name, value}.
+  @doc false
+  def __decode_props__(attributes) do
+    Enum.reduce(attributes, %{}, fn
+      {"data-xenia-props", json}, props -> Map.merge(Jason.decode!(json), props)
+      {"data-xenia-prop-" <> name, json}, props -> Map.put(props, name, Jason.decode!(json))
+      _attribute, props -> props
+    end)
   end
 
   @doc """
@@ -135,12 +155,11 @@ defmodule Xenia.Test do
     end
   end
 
-  defp attribute!(view_or_html, id, name) do
-    attribute(view_or_html, id, name) ||
-      raise ArgumentError, "the element #{inspect(id)} has no #{name}: is it a Xenia island?"
+  defp attribute(view_or_html, id, name) do
+    view_or_html |> attributes(id) |> List.keyfind(name, 0, {name, nil}) |> elem(1)
   end
 
-  defp attribute(view_or_html, id, name) do
+  defp attributes(view_or_html, id) do
     unless Code.ensure_loaded?(LazyHTML) do
       raise "Xenia.Test needs lazy_html in your test dependencies: " <>
               ~s|{:lazy_html, ">= 0.1.0", only: :test}|
@@ -150,9 +169,9 @@ defmodule Xenia.Test do
          |> html(id)
          |> LazyHTML.from_fragment()
          |> LazyHTML.query("##{id}")
-         |> LazyHTML.attribute(name) do
-      [value | _] -> value
-      [] -> nil
+         |> LazyHTML.attributes() do
+      [attributes | _] -> attributes
+      [] -> []
     end
   end
 

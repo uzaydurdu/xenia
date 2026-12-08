@@ -39,7 +39,8 @@ defmodule Xenia.ComponentsTest do
   A declaration has to do three things, and these tests check each:
 
     * generate a function component that renders the right container:
-      declared props in `data-xenia-props`, bound `on_*` events in
+      one `data-xenia-prop-<name>` attribute per declared prop given,
+      bound `on_*` events in
       `data-xenia-events`, global attributes passed through;
     * carry real Phoenix `attr` declarations, so HEEx warns at compile time
       about a missing required prop or a misspelled attribute (the M4
@@ -75,6 +76,11 @@ defmodule Xenia.ComponentsTest do
   end
 
   defp json_attr(element, name), do: element |> attr(name) |> Jason.decode!()
+
+  # The props the adapter gets: <.xenia>'s data-xenia-props, or a declared
+  # tag's data-xenia-prop-<name> attributes (Xenia.Test merges both).
+  defp props(element),
+    do: element |> LazyHTML.attributes() |> hd() |> Xenia.Test.__decode_props__()
 
   # The form input inside a container. Server-side the container holds
   # nothing else (the adapter's DOM exists in the browser only). LazyHTML
@@ -129,7 +135,7 @@ defmodule Xenia.ComponentsTest do
         """)
         |> find("sales")
 
-      assert json_attr(element, "data-xenia-props") == %{"type" => "line", "data" => %{}}
+      assert props(element) == %{"type" => "line", "data" => %{}}
     end
 
     test "passes every declared prop the page gives" do
@@ -141,7 +147,7 @@ defmodule Xenia.ComponentsTest do
         """)
         |> find("sales")
 
-      assert json_attr(element, "data-xenia-props") == %{
+      assert props(element) == %{
                "type" => "bar",
                "data" => %{"jan" => 3, "feb" => 5},
                "title" => "Sales"
@@ -162,7 +168,7 @@ defmodule Xenia.ComponentsTest do
       assert attr(element, "class") == "h-64"
       assert attr(element, "style") == "width: 100%"
       assert attr(element, "aria-label") == "Sales chart"
-      assert json_attr(element, "data-xenia-props") == %{"type" => "line", "data" => %{}}
+      assert props(element) == %{"type" => "line", "data" => %{}}
     end
 
     # The reserved-attribute rule of <.xenia> still applies through the
@@ -187,8 +193,66 @@ defmodule Xenia.ComponentsTest do
         |> find("b")
 
       assert attr(element, "phx-hook") == "Blank"
-      assert attr(element, "data-xenia-props") == "{}"
+      assert props(element) == %{}
+      assert attr(element, "data-xenia-props") == nil
       assert attr(element, "data-xenia-events") == "{}"
+    end
+  end
+
+  describe "one attribute per prop" do
+    # What LiveView would send for a render: the dynamic parts its change
+    # tracking re-rendered, as text (nil, unchanged, is left out).
+    defp sent(%Phoenix.LiveView.Rendered{dynamic: dynamic}),
+      do: dynamic.(true) |> Enum.map(&sent/1) |> Enum.join("\n")
+
+    defp sent(nil), do: ""
+    defp sent(%Phoenix.LiveView.Comprehension{} = comprehension), do: inspect(comprehension)
+    defp sent(iodata), do: IO.iodata_to_binary(iodata)
+
+    defp chart_render(changed) do
+      assigns = %{
+        __changed__: changed,
+        type: "bar",
+        data: %{"points" => Enum.to_list(1..50)}
+      }
+
+      ~H"""
+      <Charts.chart id="c" type={@type} data={@data} on_click="clicked" />
+      """
+    end
+
+    test "each prop is its own attribute, and there is no data-xenia-props" do
+      element = chart_render(nil) |> rendered_to_string() |> find("c")
+
+      assert attr(element, "data-xenia-prop-type") == ~s("bar")
+
+      assert Jason.decode!(attr(element, "data-xenia-prop-data")) == %{
+               "points" => Enum.to_list(1..50)
+             }
+
+      assert attr(element, "data-xenia-prop-title") == nil
+      assert attr(element, "data-xenia-props") == nil
+    end
+
+    # The point of it: a page that changes one prop sends that prop, not
+    # every prop of the island (CLAUDE.md §6 "Large data").
+    test "after a change to one prop, LiveView sends only that prop" do
+      first = sent(chart_render(nil))
+      assert first =~ "data-xenia-prop-type"
+      assert first =~ "data-xenia-prop-data"
+
+      type_changed = sent(chart_render(%{type: true}))
+      assert type_changed =~ "data-xenia-prop-type"
+      refute type_changed =~ "data-xenia-prop-data"
+      refute type_changed =~ "points"
+
+      data_changed = sent(chart_render(%{data: true}))
+      assert data_changed =~ "data-xenia-prop-data"
+      refute data_changed =~ "data-xenia-prop-type"
+    end
+
+    test "nothing changed, nothing sent" do
+      assert sent(chart_render(%{})) == ""
     end
   end
 
@@ -234,7 +298,7 @@ defmodule Xenia.ComponentsTest do
         """)
         |> find("sales")
 
-      refute Map.has_key?(json_attr(element, "data-xenia-props"), "on_click")
+      refute Map.has_key?(props(element), "on_click")
     end
   end
 
@@ -316,7 +380,7 @@ defmodule Xenia.ComponentsTest do
 
       gauge = render_component(&module.gauge/1, id: "g", value: 0.5) |> find("g")
       assert attr(gauge, "phx-hook") == "Gauge"
-      assert json_attr(gauge, "data-xenia-props") == %{"value" => 0.5}
+      assert props(gauge) == %{"value" => 0.5}
     end
   end
 
@@ -499,7 +563,7 @@ defmodule Xenia.ComponentsTest do
         """)
         |> find("snippet_rating")
 
-      assert json_attr(element, "data-xenia-props") == %{"value" => 4, "max" => 5}
+      assert props(element) == %{"value" => 4, "max" => 5}
     end
 
     # The form input carries the field's name, so the value arrives as
@@ -537,7 +601,7 @@ defmodule Xenia.ComponentsTest do
           """)
           |> find("post_tags")
 
-        assert json_attr(element, "data-xenia-props") == %{"value" => expected}
+        assert props(element) == %{"value" => expected}
         assert Enum.all?(form_input(element), &(attr(&1, "name") == "post[tags][]"))
       end
     end
@@ -554,7 +618,7 @@ defmodule Xenia.ComponentsTest do
         |> find("rating")
 
       assert attr(element, "id") == "rating"
-      assert json_attr(element, "data-xenia-props") == %{"value" => 3, "max" => 5}
+      assert props(element) == %{"value" => 3, "max" => 5}
       assert Enum.count(form_input(element)) == 0
     end
 

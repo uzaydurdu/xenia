@@ -9,6 +9,7 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import { isBrowserError } from "./console.mjs"
+import { islandProps } from "./props.mjs"
 
 const BASE = process.env.E2E_URL ?? "http://localhost:4002"
 const SETTLE = 400
@@ -58,7 +59,7 @@ const pixel = (page, selector, fx, fy) =>
 test("home lists every example, and the sidebar stays alive across pages", async () => {
   const { page, problems } = await open("/")
 
-  assert.equal(await page.locator(".examples li").count(), 37)
+  assert.equal(await page.locator(".examples li").count(), 39)
   assert.equal(await text(page, "#pages-seen"), "1")
   await mark(page, "#sidebar")
 
@@ -81,7 +82,7 @@ test("every example on the home page shows how it's made", async () => {
   const paths = await page.locator(".examples li a").evaluateAll((links) =>
     links.map((link) => new URL(link.href).pathname),
   )
-  assert.equal(paths.length, 37)
+  assert.equal(paths.length, 39)
 
   const without = []
   for (const path of paths) {
@@ -103,9 +104,9 @@ test("chart: props, events, commands, and a remount for a new type", async () =>
   await mark(page, "#sales canvas")
 
   // Props: new data reaches the same chart.
-  const before = await page.getAttribute("#sales", "data-xenia-props")
+  const before = await islandProps(page, "#sales")
   await click(page, "#new-numbers")
-  assert.notEqual(await page.getAttribute("#sales", "data-xenia-props"), before)
+  assert.notDeepEqual(await islandProps(page, "#sales"), before)
   assert.equal(await marked(page, "#sales canvas"), true)
 
   // Events: a click on the chart reaches the LiveView.
@@ -218,7 +219,7 @@ test("Chart.js adapter: events, commands and a type change", async () => {
 test("Chart.js adapter: extended by spreading, it reports a total", async () => {
   const { page, problems } = await open("/adapters/chartjs")
   const sum = async () => {
-    const props = JSON.parse(await page.getAttribute("#revenue", "data-xenia-props"))
+    const props = await islandProps(page, "#revenue")
     return props.data.datasets.flatMap((d) => d.data).reduce((a, b) => a + b, 0)
   }
 
